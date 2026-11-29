@@ -1,3 +1,5 @@
+import { filterModelCatalog } from "@/lib/model-catalog";
+
 export type ProviderId =
   | "openai"
   | "anthropic"
@@ -153,14 +155,6 @@ const yandexFallbackModels = [
   "yandexgpt/rc",
 ];
 
-const anthropicFallbackModels = [
-  "claude-3-5-sonnet-20240620",
-  "claude-3-5-haiku-20241022",
-  "claude-3-opus-20240229",
-  "claude-3-sonnet-20240229",
-  "claude-3-haiku-20240307",
-];
-
 export const getProviders = () => providers.slice();
 
 export const getProviderConfig = (id: ProviderId): ProviderConfig => {
@@ -227,27 +221,6 @@ export const resolveBaseUrl = (
   });
 };
 
-const extractModels = (payload: any): string[] => {
-  const candidates =
-    payload?.data || payload?.models || payload?.results || payload;
-  if (!Array.isArray(candidates)) return [];
-
-  const models = candidates
-    .map((item) => {
-      if (typeof item === "string") return item;
-      if (item?.id) return item.id as string;
-      if (item?.name && item?.owner) {
-        return `${item.owner}/${item.name}`;
-      }
-      if (item?.name) return item.name as string;
-      if (item?.model) return item.model as string;
-      return null;
-    })
-    .filter((value): value is string => Boolean(value));
-
-  return Array.from(new Set(models));
-};
-
 const resolveYandexFolderId = (
   folderId?: string,
   currentModel?: string,
@@ -272,9 +245,7 @@ export const fetchProviderModels = async ({
   currentModel?: string;
 }): Promise<{ models: string[]; message?: string; error?: string }> => {
   const provider = getProviderConfig(providerId);
-  const normalizedBaseUrl = normalizeBaseUrl(baseUrl, {
-    appendV1: providerId === "custom",
-  });
+  const normalizedBaseUrl = resolveBaseUrl(providerId, baseUrl);
   const resolvedFolderId =
     providerId === "yandex"
       ? resolveYandexFolderId(folderId, currentModel)
@@ -291,7 +262,7 @@ export const fetchProviderModels = async ({
 
     if (provider.modelListType === "perplexity") {
       return {
-        models: perplexityFallbackModels,
+        models: filterModelCatalog(providerId, perplexityFallbackModels),
         message: "Using built-in Perplexity model list.",
       };
     }
@@ -327,51 +298,31 @@ export const fetchProviderModels = async ({
       }
 
       return {
-        models: yandexFallbackModels.map(
-          (model: string) => `gpt://${resolvedFolderId}/${model}`,
+        models: filterModelCatalog(
+          providerId,
+          yandexFallbackModels.map(
+            (model) => `gpt://${resolvedFolderId}/${model}`,
+          ),
         ),
         message: "Connected! Using Yandex Cloud model list.",
       };
     }
-    if (provider.modelListType === "anthropic") {
-      const modelToCheck = currentModel || anthropicFallbackModels[0] || "";
-      if (!modelToCheck) {
-        return {
-          models: [],
-          error: "No Anthropic model available. Enter a model manually.",
-        };
-      }
-
-      const response = await fetch(`${normalizedBaseUrl}/messages`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: modelToCheck,
-          max_tokens: 1,
-          messages: [{ role: "user", content: "ping" }],
-        }),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => "");
-        return {
-          models: [],
-          error:
-            errorText ||
-            `Anthropic request failed: ${response.status} ${response.statusText}`,
-        };
-      }
-
+    if (provider.modelListType === "replicate") {
       return {
-        models: anthropicFallbackModels,
-        message:
-          "Anthropic does not expose a model list; showing common models.",
+        models: [],
+        error:
+          "Replicate requires the Predictions API, which Iishnitsa does not support yet.",
       };
     }
 
-    const response = await fetch(`${normalizedBaseUrl}/models`, {
+    const modelsPath =
+      providerId === "anthropic" ? "models?limit=1000" : "models";
+    const response = await fetch(`${normalizedBaseUrl}/${modelsPath}`, {
       method: "GET",
-      headers,
+      headers:
+        providerId === "anthropic"
+          ? { ...headers, "anthropic-version": "2023-06-01" }
+          : headers,
     });
 
     if (!response.ok) {
@@ -384,8 +335,17 @@ export const fetchProviderModels = async ({
       };
     }
 
-    const data = await response.json();
-    const models = extractModels(data);
+    const payload = await response.json();
+    const candidates =
+      payload?.data ?? payload?.models ?? payload?.results ?? payload;
+    const models = filterModelCatalog(
+      providerId,
+      Array.isArray(candidates) ? candidates : [],
+      currentModel,
+    );
+    if (!models.length && Array.isArray(candidates) && candidates.length) {
+      return { models, message: "Connected. No compatible models found." };
+    }
 
     if (models.length === 0) {
       return {

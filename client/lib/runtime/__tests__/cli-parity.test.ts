@@ -7,14 +7,7 @@ const host = path.join(root, "scripts/fixtures/runtime-cli-host.ts");
 const run = (text: string) =>
   spawnSync(
     process.execPath,
-    [
-      path.join(root, "node_modules/tsx/dist/cli.mjs"),
-      "scripts/agent-cli.ts",
-      "--host",
-      host,
-      "--text",
-      text,
-    ],
+    ["--import", "tsx", "scripts/agent-cli.ts", "--host", host, "--text", text],
     { cwd: root, encoding: "utf8", timeout: 15000 },
   );
 it("runs the same real production scenario through mobile and Node CLI", async () => {
@@ -73,7 +66,7 @@ it("cancels the real Node provider request with bounded exit", () => {
 it("requires an explicit trusted host and never connects by default", () => {
   const result = spawnSync(
     process.execPath,
-    [path.join(root, "node_modules/tsx/dist/cli.mjs"), "scripts/agent-cli.ts"],
+    ["--import", "tsx", "scripts/agent-cli.ts"],
     { cwd: root, encoding: "utf8", timeout: 15000 },
   );
   expect(result.status).toBe(2);
@@ -84,7 +77,8 @@ it("routes SIGINT from the actual CLI process to cancellation", async () => {
   const child = spawn(
     process.execPath,
     [
-      path.join(root, "node_modules/tsx/dist/cli.mjs"),
+      "--import",
+      "tsx",
       "scripts/agent-cli.ts",
       "--host",
       host,

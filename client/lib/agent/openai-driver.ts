@@ -1,5 +1,10 @@
 import { cancellable, throwIfCancelled } from "@/lib/runtime/cancellation";
 import type { BoundaryObserver } from "@/lib/agent/execution-trace";
+import {
+  buildResponsesRequest,
+  readCompletedResponse,
+} from "@/lib/agent/openai-responses";
+import { usesOpenAIResponses } from "@/lib/model-routing";
 import { EndpointConfig } from "@/lib/store";
 import { buildProviderHeaders, resolveBaseUrl } from "@/lib/providers";
 import {
@@ -7,6 +12,7 @@ import {
   ChatCompletionMessage,
   LLMUsage,
   OpenAIFunction,
+  ResponsesOutputItem,
   ToolCall,
 } from "@/lib/agent/types";
 
@@ -23,6 +29,13 @@ interface StreamChatInput {
   beforeDispatch?: () => void;
 }
 
+interface StreamChatResult {
+  fullContent: string;
+  toolCalls: ToolCall[];
+  usage?: LLMUsage;
+  responsesOutput?: ResponsesOutputItem[];
+}
+
 export class LLMResponseError extends Error {
   constructor(
     message: string,
@@ -34,11 +47,7 @@ export class LLMResponseError extends Error {
 }
 
 export class OpenAICompatibleDriver {
-  async streamChat(input: StreamChatInput): Promise<{
-    fullContent: string;
-    toolCalls: ToolCall[];
-    usage?: LLMUsage;
-  }> {
+  async streamChat(input: StreamChatInput): Promise<StreamChatResult> {
     let dispatched = false;
     let finished = false;
     const boundary: BoundaryObserver = {
@@ -84,33 +93,43 @@ export class OpenAICompatibleDriver {
       textOnly,
     }: StreamChatInput,
     boundary: BoundaryObserver,
-  ): Promise<{ fullContent: string; toolCalls: ToolCall[]; usage?: LLMUsage }> {
+  ): Promise<StreamChatResult> {
     if (textOnly && tools.length) throw new Error("Text-only tools denied");
     const baseUrl = resolveBaseUrl(endpoint.providerId, endpoint.baseUrl);
-    const url = `${baseUrl}/chat/completions`;
+    const model = decision?.model || endpoint.model;
+    const useResponses = usesOpenAIResponses(endpoint.providerId, model);
+    const url = `${baseUrl}/${useResponses ? "responses" : "chat/completions"}`;
 
-    const requestBody: any = {
-      model: decision?.model || endpoint.model,
-      messages: messages,
-      stream: true,
-      ...(textOnly ? { max_tokens: 1024 } : {}),
-    };
-
-    if (tools.length > 0) {
-      requestBody.tools = tools;
-      requestBody.tool_choice = decision?.toolChoice || "auto";
-    }
+    const requestBody = useResponses
+      ? buildResponsesRequest(
+          model,
+          messages,
+          tools,
+          decision?.toolChoice,
+          textOnly,
+        )
+      : {
+          model,
+          messages: messages.map(({ responsesOutput, ...message }) => message),
+          stream: true,
+          ...(textOnly ? { max_tokens: 1024 } : {}),
+          ...(tools.length
+            ? { tools, tool_choice: decision?.toolChoice || "auto" }
+            : {}),
+        };
 
     const request = {
       method: "POST",
       ...(signal ? { signal } : {}),
       headers: {
         "Content-Type": "application/json",
-        ...buildProviderHeaders(
-          endpoint.providerId,
-          endpoint.apiKey,
-          endpoint.folderId,
-        ),
+        ...(endpoint.providerId === "anthropic" && endpoint.apiKey
+          ? { Authorization: `Bearer ${endpoint.apiKey}` }
+          : buildProviderHeaders(
+              endpoint.providerId,
+              endpoint.apiKey,
+              endpoint.folderId,
+            )),
       },
       body: JSON.stringify(requestBody),
     };
@@ -150,21 +169,73 @@ export class OpenAICompatibleDriver {
     let toolCalls: ToolCall[] = [];
     const streamedCalls = new Map<number, ToolCall>();
     let usage: LLMUsage | undefined;
+    let responsesOutput: ResponsesOutputItem[] | undefined;
     let line = "";
     let dataLines: string[] = [];
     let skipLF = false;
     let streamDone = false;
     let finishReason: string | undefined;
 
+    const emitText = (content: string) => {
+      if (textOnly && new TextEncoder().encode(content).byteLength > 4096)
+        throw new Error("Text output budget exceeded");
+      fullContent = content;
+      onChunk(fullContent);
+      throwIfCancelled(signal);
+    };
+
+    const completeResponses = (
+      payload: Parameters<typeof readCompletedResponse>[0],
+    ) => {
+      const result = readCompletedResponse(payload, textOnly);
+      if (
+        result.toolCalls.some(
+          (call) =>
+            decision?.toolChoice === "none" ||
+            !tools.some((tool) => tool.function.name === call.function.name),
+        )
+      ) {
+        throw new Error("Unexpected OpenAI Responses tool call");
+      }
+      if (result.text !== fullContent) emitText(result.text);
+      toolCalls = result.toolCalls;
+      responsesOutput = result.responsesOutput;
+      usage = result.usage;
+      streamDone = true;
+    };
+
     const parseEvent = (data: string) => {
       throwIfCancelled(signal);
       if (streamDone) return;
-      if (data === "[DONE]") {
+      if (!useResponses && data === "[DONE]") {
         streamDone = true;
         return;
       }
       // A malformed event must fail the turn, not silently alter tool arguments.
       const json = JSON.parse(data);
+      if (useResponses) {
+        switch (json.type) {
+          case "response.output_text.delta":
+          case "response.refusal.delta":
+            if (typeof json.delta !== "string") {
+              throw new Error("Invalid OpenAI Responses text delta");
+            }
+            emitText(fullContent + json.delta);
+            break;
+          case "response.completed":
+            completeResponses(json.response);
+            break;
+          case "response.failed":
+          case "response.incomplete":
+          case "error":
+            throw new Error(
+              json.response?.error?.message ||
+                json.message ||
+                "OpenAI response did not complete",
+            );
+        }
+        return;
+      }
       const choice = json.choices?.[0];
       const delta = choice?.delta;
       if (
@@ -183,16 +254,10 @@ export class OpenAICompatibleDriver {
         };
       }
       if (delta?.content) {
-        if (
-          textOnly &&
-          (typeof delta.content !== "string" ||
-            new TextEncoder().encode(fullContent + delta.content).byteLength >
-              4096)
-        )
+        if (textOnly && typeof delta.content !== "string") {
           throw new Error("Text output budget exceeded");
-        fullContent += delta.content;
-        onChunk(fullContent);
-        throwIfCancelled(signal);
+        }
+        emitText(fullContent + delta.content);
       }
       for (const fragment of delta?.tool_calls ?? []) {
         const index = fragment.index ?? 0;
@@ -242,6 +307,13 @@ export class OpenAICompatibleDriver {
     };
 
     const finishStream = () => {
+      if (useResponses) {
+        if (!streamDone || (textOnly && !fullContent)) {
+          throw new Error("Incomplete OpenAI Responses stream");
+        }
+        return;
+      }
+
       if (
         textOnly &&
         (!fullContent ||
@@ -313,11 +385,15 @@ export class OpenAICompatibleDriver {
           if (textOnly && wireBytes > 65536)
             throw new Error("Text wire budget exceeded");
           parseChunk(decoder.decode(value, { stream: true }));
+          if (useResponses && streamDone) {
+            abortReader();
+            break;
+          }
         }
         parseChunk(decoder.decode());
         finishStream();
       } catch (error) {
-        if (textOnly) abortReader();
+        if (textOnly || useResponses) abortReader();
         throw error;
       } finally {
         signal?.removeEventListener("abort", abortReader);
@@ -333,6 +409,9 @@ export class OpenAICompatibleDriver {
       const responseText = await cancellable(response.text(), signal);
       if (/^data(?::|$)/m.test(responseText)) {
         parseChunk(responseText);
+        finishStream();
+      } else if (useResponses) {
+        completeResponses(JSON.parse(responseText));
         finishStream();
       } else if (responseText.trim()) {
         try {
@@ -371,6 +450,11 @@ export class OpenAICompatibleDriver {
     }
 
     throwIfCancelled(signal);
-    return { fullContent, toolCalls, usage };
+    return {
+      fullContent,
+      toolCalls,
+      usage,
+      ...(responsesOutput && toolCalls.length ? { responsesOutput } : {}),
+    };
   }
 }

@@ -21,11 +21,25 @@ export interface ToolCall {
   };
 }
 
+export interface ResponsesOutputItem {
+  type: string;
+  status?: string;
+  call_id?: string;
+  name?: string;
+  arguments?: string;
+  content?: (
+    | { type: "output_text"; text: string }
+    | { type: "refusal"; refusal: string }
+  )[];
+}
+
 export interface ChatCompletionMessage {
   role: "user" | "assistant" | "system" | "tool";
   content: string | ContentPart[] | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  /** Retained within a run to continue a stateless Responses tool turn. */
+  responsesOutput?: ResponsesOutputItem[];
 }
 
 export interface OpenAIFunction {
