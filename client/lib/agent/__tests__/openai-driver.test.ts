@@ -355,6 +355,106 @@ describe("OpenAICompatibleDriver", () => {
     ).rejects.toThrow(/Incomplete|did not complete|Invalid/);
   });
 
+  it.each([
+    [
+      { type: "response.output_text.delta", delta: 7 },
+      "Invalid OpenAI Responses text delta",
+    ],
+    [
+      {
+        type: "response.completed",
+        response: { status: "incomplete", output: [] },
+      },
+      "Incomplete OpenAI Responses stream",
+    ],
+    [
+      {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          output: [{ ...responsesCall, arguments: "[]" }],
+        },
+      },
+      "Tool call arguments must be a JSON object",
+    ],
+    [
+      {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          output: [{ ...responsesCall, name: "unadvertised" }],
+        },
+      },
+      "Unexpected OpenAI Responses tool call",
+    ],
+  ])("rejects invalid Responses output %#", async (payload, error) => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      body: createMockStream([event(payload)]),
+    });
+
+    await expect(
+      new OpenAICompatibleDriver().streamChat({
+        endpoint: { ...endpoint, model: "gpt-6.2-sol" },
+        messages: [{ role: "user", content: "Hi" }],
+        tools,
+        onChunk: jest.fn(),
+      }),
+    ).rejects.toThrow(error);
+  });
+
+  it("reads a buffered Responses refusal and maps prior tool calls", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      body: null,
+      text: async () =>
+        JSON.stringify({
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              content: [{ type: "refusal", refusal: "Cannot comply" }],
+            },
+          ],
+        }),
+    });
+
+    const onChunk = jest.fn();
+    const result = await new OpenAICompatibleDriver().streamChat({
+      endpoint: { ...endpoint, model: "gpt-6.2-sol" },
+      messages: [
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "lookup", arguments: "{}" },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "result" },
+      ],
+      tools: [],
+      onChunk,
+    });
+
+    const [, request] = mockFetch.mock.calls[0];
+    expect(JSON.parse(request.body).input).toEqual([
+      {
+        type: "function_call",
+        call_id: "call_1",
+        name: "lookup",
+        arguments: "{}",
+      },
+      { type: "function_call_output", call_id: "call_1", output: "result" },
+    ]);
+    expect(result.fullContent).toBe("Cannot comply");
+    expect(onChunk).toHaveBeenCalledWith("Cannot comply");
+    expect(result.toolCalls).toEqual([]);
+  });
+
   const toolEvent = (args = "{}", name = "server1__tool", id = "call_1") =>
     event({
       choices: [
