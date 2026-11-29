@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import path from "node:path";
 
 it("imports shared runtime dependencies and uses isolated injected storage in real Node", () => {
   const source = `
@@ -34,7 +33,7 @@ it("imports shared runtime dependencies and uses isolated injected storage in re
   expect(
     execFileSync(
       process.execPath,
-      [path.join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), "-e", source],
+      ["--import", "tsx", "--input-type=module", "-e", source],
       { cwd: process.cwd(), encoding: "utf8", timeout: 20000 },
     ),
   ).toBe("portable");
@@ -70,7 +69,7 @@ it("initializes MCP in real Node using only a fake transport and bundled app met
   expect(
     execFileSync(
       process.execPath,
-      [path.join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), "-e", source],
+      ["--import", "tsx", "--input-type=module", "-e", source],
       { cwd: process.cwd(), encoding: "utf8", timeout: 20000 },
     ),
   ).toBe("mcp portable");
@@ -101,7 +100,7 @@ it("executes bounded text delegation in real Node without native modules or live
   expect(
     execFileSync(
       process.execPath,
-      [path.join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), "-e", source],
+      ["--import", "tsx", "--input-type=module", "-e", source],
       { cwd: process.cwd(), encoding: "utf8", timeout: 20000 },
     ),
   ).toBe("delegation portable");

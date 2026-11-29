@@ -381,16 +381,11 @@ export default function SettingsScreen() {
     const options: { label: string; value: string }[] = [
       { label: "Auto (select by complexity)", value: AUTO_MODEL_VALUE },
     ];
-    if (modelOptions.length > 0) {
-      const baseModels = modelOptions.includes(settings.endpoint.model)
-        ? modelOptions
-        : [...modelOptions, settings.endpoint.model].filter(Boolean);
-      baseModels.forEach((model) => {
-        options.push({ label: model, value: model });
-      });
+    for (const model of modelOptions) {
+      options.push({ label: model, value: model });
     }
     return options;
-  }, [modelOptions, settings.endpoint.model]);
+  }, [modelOptions]);
 
   useEffect(() => {
     setModelOptions([]);
@@ -409,9 +404,11 @@ export default function SettingsScreen() {
       return;
     }
 
+    let cancelled = false;
     const fetchModels = async () => {
       setModelStatus({ loading: true });
       const result = await testConnection(settings.endpoint);
+      if (cancelled) return;
 
       if (result.success && result.models && result.models.length > 0) {
         setModelOptions(result.models);
@@ -423,7 +420,7 @@ export default function SettingsScreen() {
         setModelOptions([]);
         setModelStatus({
           loading: false,
-          message: result.success ? "Enter model manually" : undefined,
+          message: result.success ? result.message : undefined,
           error: result.success ? undefined : result.message,
         });
       }
@@ -431,7 +428,10 @@ export default function SettingsScreen() {
 
     // Debounce to avoid too many requests
     const timeoutId = setTimeout(fetchModels, 500);
-    return () => clearTimeout(timeoutId);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeoutId);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     settings.endpoint.apiKey,
@@ -450,7 +450,10 @@ export default function SettingsScreen() {
     setModelOptions([]);
     setModelStatus({ loading: true });
 
-    const result = await testConnection(settings.endpoint);
+    const endpoint = settings.endpoint;
+    const result = await testConnection(endpoint);
+    setIsTesting(false);
+    if (useChatStore.getState().settings.endpoint !== endpoint) return;
     const resultMessage =
       result.message ||
       (result.success
@@ -472,7 +475,6 @@ export default function SettingsScreen() {
       });
     }
     setTestResult({ ...result, message: resultMessage });
-    setIsTesting(false);
 
     if (Platform.OS !== "web") {
       Haptics.notificationAsync(
@@ -890,7 +892,7 @@ export default function SettingsScreen() {
                     model: value === AUTO_MODEL_VALUE ? "" : value,
                   })
                 }
-                placeholder="Select a model"
+                placeholder={settings.endpoint.model || "Select a model"}
               />
             ) : (
               <InputField

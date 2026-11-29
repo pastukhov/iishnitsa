@@ -143,7 +143,6 @@ describe("image-generation", () => {
         n: 1,
         response_format: "b64_json",
         size: "1024x1024",
-        quality: "auto",
       });
 
       expect(result.attachment).toMatchObject({
@@ -199,6 +198,18 @@ describe("image-generation", () => {
       expect(requestBody.model).toBe("dall-e-2");
       expect(requestBody.size).toBe("1024x1024");
       expect(requestBody.quality).toBeUndefined();
+    });
+
+    it("omits the legacy response format for GPT Image", async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: [{ b64_json: "mockBase64" }] }),
+      });
+
+      await generateImage({ ...mockEndpoint, model: "gpt-image-2" }, "test");
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.model).toBe("gpt-image-2");
+      expect(body).not.toHaveProperty("response_format");
     });
 
     it("uses default model when not specified", async () => {

@@ -83,6 +83,37 @@ describe("OpenAICompatibleDriver", () => {
     expect(requestBody.tool_choice).toBe("auto");
   });
 
+  it("uses Bearer authentication for Claude Chat Completions", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      body: createMockStream([
+        'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
+        "data: [DONE]\n\n",
+      ]),
+    });
+
+    await new OpenAICompatibleDriver().streamChat({
+      endpoint: {
+        ...endpoint,
+        providerId: "anthropic",
+        model: "claude-sonnet-4-6",
+      },
+      messages: [{ role: "user", content: "Hi" }],
+      tools: [],
+      onChunk: jest.fn(),
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      "https://api.anthropic.com/v1/chat/completions",
+      expect.objectContaining({
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer key",
+        },
+      }),
+    );
+  });
+
   it("handles non-streaming SSE response", async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -149,6 +180,181 @@ describe("OpenAICompatibleDriver", () => {
   });
 
   const event = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
+  const responsesCall = {
+    type: "function_call",
+    id: "fc_1",
+    call_id: "call_1",
+    status: "completed",
+    name: "server1__tool",
+    arguments: '{"a":"тест"}',
+  };
+
+  it.each([
+    "gpt-5.6",
+    "gpt-5.6-sol",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
+  ])(
+    "routes %s through Responses and preserves encrypted tool continuation",
+    async (model) => {
+      const reasoning = {
+        type: "reasoning",
+        id: "rs_1",
+        summary: [],
+        encrypted_content: "encrypted-reasoning",
+      };
+      const output = [reasoning, responsesCall];
+      const first = event({
+        type: "response.completed",
+        response: { status: "completed", output },
+      });
+      const next = event({
+        type: "response.output_text.delta",
+        delta: "Готово",
+      });
+      const completed = event({
+        type: "response.completed",
+        response: {
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              content: [{ type: "output_text", text: "Готово" }],
+            },
+          ],
+          usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 },
+        },
+      });
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          body: createMockStream([first.slice(0, 40), first.slice(40)]),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: null,
+          text: async () => next + completed,
+        });
+      const driver = new OpenAICompatibleDriver();
+      const onChunk = jest.fn();
+      const input = {
+        endpoint: { ...endpoint, model },
+        tools,
+        onChunk,
+      };
+      const userMessage = {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "Check the image" },
+          {
+            type: "image_url" as const,
+            image_url: { url: "data:image/png;base64,abc" },
+          },
+        ],
+      };
+
+      const firstResult = await driver.streamChat({
+        ...input,
+        messages: [userMessage],
+      });
+      expect(firstResult.toolCalls).toEqual([
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "server1__tool", arguments: '{"a":"тест"}' },
+        },
+      ]);
+
+      const secondResult = await driver.streamChat({
+        ...input,
+        messages: [
+          userMessage,
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: firstResult.toolCalls,
+            responsesOutput: firstResult.responsesOutput,
+          },
+          { role: "tool", tool_call_id: "call_1", content: "tool-result" },
+        ],
+      });
+
+      expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+        "https://api.openai.com/v1/responses",
+        "https://api.openai.com/v1/responses",
+      ]);
+      const firstRequest = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(firstRequest).toMatchObject({
+        model,
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        tools: [{ type: "function", name: "server1__tool", strict: false }],
+        input: [
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text: "Check the image" },
+              {
+                type: "input_image",
+                image_url: "data:image/png;base64,abc",
+                detail: "auto",
+              },
+            ],
+          },
+        ],
+      });
+      const secondRequest = JSON.parse(mockFetch.mock.calls[1][1].body);
+      expect(secondRequest.input.slice(1)).toEqual([
+        ...output,
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: "tool-result",
+        },
+      ]);
+      expect(onChunk).toHaveBeenCalledWith("Готово");
+      expect(secondResult).toEqual({
+        fullContent: "Готово",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 3, totalTokens: 13 },
+      });
+    },
+  );
+
+  it.each([
+    [
+      "missing terminal event",
+      event({ type: "response.output_item.done", item: responsesCall }),
+    ],
+    ["incomplete response", event({ type: "response.incomplete" })],
+    [
+      "duplicate call ID",
+      event({
+        type: "response.completed",
+        response: {
+          status: "completed",
+          output: [responsesCall, responsesCall],
+        },
+      }),
+    ],
+  ])("rejects Responses tool calls on %s", async (_scenario, payload) => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      body: createMockStream([payload]),
+    });
+
+    await expect(
+      new OpenAICompatibleDriver().streamChat({
+        endpoint: { ...endpoint, model: "gpt-6.2-sol" },
+        messages: [{ role: "user", content: "Hi" }],
+        tools,
+        onChunk: jest.fn(),
+      }),
+    ).rejects.toThrow(/Incomplete|did not complete|Invalid/);
+  });
+
   const toolEvent = (args = "{}", name = "server1__tool", id = "call_1") =>
     event({
       choices: [

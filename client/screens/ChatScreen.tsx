@@ -291,7 +291,10 @@ export default function ChatScreen() {
   >([]);
   const [promptSelectorVisible, setPromptSelectorVisible] = useState(false);
   const [modelSelectorVisible, setModelSelectorVisible] = useState(false);
-  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [modelCatalog, setModelCatalog] = useState<{
+    endpoint: EndpointConfig;
+    models: string[];
+  } | null>(null);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [lastDecision, setLastDecision] = useState<{
@@ -313,6 +316,8 @@ export default function ChatScreen() {
   } = useChatStore();
 
   const currentChat = getCurrentChat();
+  const modelOptions =
+    modelCatalog?.endpoint === settings.endpoint ? modelCatalog.models : [];
   const messages = useMemo(() => currentChat?.messages || [], [currentChat]);
   const supportsVision = useMemo(
     () =>
@@ -402,16 +407,17 @@ export default function ChatScreen() {
           };
         }
 
-        if (!result.models || result.models.length === 0) {
+        const detectedModel = result.models?.find(
+          (model) => !isImageGenerationModel(model),
+        );
+        if (!detectedModel) {
           return {
             error:
-              "No models were returned by the server. Enter a model manually in Settings.",
+              "No compatible chat models were returned. Select a model in Settings.",
           };
         }
 
-        const detectedModel = result.models[0];
         if (useChatStore.getState().settings.endpoint === endpoint) {
-          setModelOptions(result.models);
           updateEndpoint({ model: detectedModel });
         }
         return {
@@ -435,6 +441,10 @@ export default function ChatScreen() {
   useEffect(() => {
     setLastDecision(null);
   }, [settings.endpoint.providerId]);
+
+  useEffect(() => {
+    setModelsLoading(false);
+  }, [settings.endpoint]);
 
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
@@ -903,15 +913,17 @@ export default function ChatScreen() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
     setModelSelectorVisible(true);
-    if (modelOptions.length === 0 && isEndpointConfigured) {
-      setModelsLoading(true);
-      const result = await testConnection(settings.endpoint);
-      if (result.success && result.models && result.models.length > 0) {
-        setModelOptions(result.models);
-      }
+    const endpoint = settings.endpoint;
+    if (!isEndpointConfigured || modelCatalog?.endpoint === endpoint) return;
+
+    setModelsLoading(true);
+    const result = await testConnection(endpoint);
+    if (useChatStore.getState().settings.endpoint === endpoint) {
+      if (result.success)
+        setModelCatalog({ endpoint, models: result.models ?? [] });
       setModelsLoading(false);
     }
-  }, [isEndpointConfigured, modelOptions.length, settings.endpoint]);
+  }, [isEndpointConfigured, modelCatalog?.endpoint, settings.endpoint]);
 
   const handleSelectModel = useCallback(
     (model: string) => {

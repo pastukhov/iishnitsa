@@ -2,17 +2,8 @@ import * as FileSystem from "expo-file-system/legacy";
 import { EndpointConfig, MessageAttachment } from "@/lib/store";
 import { buildProviderHeaders, resolveBaseUrl } from "@/lib/providers";
 
-const IMAGE_GEN_MODEL_PATTERNS = [
-  /^dall-e-/i,
-  /^gpt-image-/i,
-  /stable-diffusion/i,
-  /sdxl/i,
-  /flux/i,
-];
-
-export function isImageGenerationModel(model: string): boolean {
-  return IMAGE_GEN_MODEL_PATTERNS.some((pattern) => pattern.test(model));
-}
+import { isOpenAIGptImageModel } from "@/lib/model-routing";
+export { isImageGenerationModel } from "@/lib/model-routing";
 
 const IMAGES_DIR = `${FileSystem.documentDirectory || ""}chat_images/`;
 
@@ -63,21 +54,13 @@ export async function generateImage(
   const url = `${baseUrl}/images/generations`;
 
   const model = endpoint.model || "dall-e-3";
-  const isDalle2 = /dall-e-2/i.test(model);
-
   const requestBody: Record<string, unknown> = {
     model,
     prompt,
     n: 1,
-    response_format: "b64_json",
+    size: "1024x1024",
+    ...(!isOpenAIGptImageModel(model) ? { response_format: "b64_json" } : {}),
   };
-
-  if (!isDalle2) {
-    requestBody.size = "1024x1024";
-    requestBody.quality = "auto";
-  } else {
-    requestBody.size = "1024x1024";
-  }
 
   const response = await fetch(url, {
     method: "POST",

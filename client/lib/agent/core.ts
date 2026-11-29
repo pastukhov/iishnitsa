@@ -334,7 +334,7 @@ export class AgentCore {
           resolveSkillContext(skillContext);
           const decisionTools =
             context.decision?.toolChoice === "auto" ? context.tools : [];
-          const { fullContent, toolCalls } = await this.driver.streamChat({
+          const response = await this.driver.streamChat({
             signal,
             endpoint,
             messages: context.chatMessages,
@@ -352,6 +352,7 @@ export class AgentCore {
           });
 
           throwIfCancelled(signal);
+          const { fullContent, toolCalls, responsesOutput } = response;
           if (toolCalls.length === 0) {
             context.lastAssistantMessage = fullContent || "";
             state = "IDLE";
@@ -362,6 +363,7 @@ export class AgentCore {
             role: "assistant",
             content: fullContent || null,
             tool_calls: toolCalls,
+            ...(responsesOutput ? { responsesOutput } : {}),
           });
           context.pendingToolCalls = toolCalls;
           state = "OBSERVE";

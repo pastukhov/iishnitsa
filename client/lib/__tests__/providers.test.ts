@@ -286,30 +286,32 @@ describe("providers", () => {
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
-    it("makes ping request to anthropic and returns fallback models on success", async () => {
+    it("loads the Claude catalog without making a completion", async () => {
       (global.fetch as jest.Mock).mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({}),
+        json: async () => ({ data: [{ id: "claude-sonnet-4-6" }] }),
       });
 
       const result = await fetchProviderModels({
         providerId: "anthropic",
         baseUrl: "https://api.anthropic.com/v1",
         apiKey: "test",
-        currentModel: "claude-3-opus-20240229",
       });
 
       expect(global.fetch).toHaveBeenCalledWith(
-        "https://api.anthropic.com/v1/messages",
+        "https://api.anthropic.com/v1/models?limit=1000",
         expect.objectContaining({
-          method: "POST",
+          method: "GET",
+          headers: expect.objectContaining({
+            "anthropic-version": "2023-06-01",
+            "x-api-key": "test",
+          }),
         }),
       );
-      expect(result.models).toContain("claude-3-5-sonnet-20240620");
-      expect(result.message).toContain("Anthropic");
+      expect(result.models).toEqual(["claude-sonnet-4-6"]);
     });
 
-    it("returns error for failed anthropic ping", async () => {
+    it("returns error for failed Claude catalog requests", async () => {
       (global.fetch as jest.Mock).mockResolvedValueOnce({
         ok: false,
         status: 401,
@@ -350,6 +352,157 @@ describe("providers", () => {
       );
       expect(result.models).toContain("gpt-4");
       expect(result.models).toContain("gpt-3.5-turbo");
+    });
+
+    it("shortens the official OpenAI catalog and keeps the selected snapshot", async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: [
+            "gpt-4o",
+            "gpt-4o-2024-08-06",
+            "gpt-6.2-sol",
+            "gpt-6.2-sol-2026-11-10",
+            "gpt-5.6-sol-2026-08-15",
+            "gpt-image-1",
+            "gpt-image-2",
+            "dall-e-3",
+            "text-embedding-3-small",
+            "omni-moderation-latest",
+            "gpt-4o-mini-transcribe",
+            "gpt-realtime",
+            "gpt-5-codex",
+          ].map((id) => ({ id })),
+        }),
+      });
+
+      const result = await fetchProviderModels({
+        providerId: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "test",
+        currentModel: "gpt-4o-2024-08-06",
+      });
+
+      expect(result.models).toEqual([
+        "gpt-6.2-sol",
+        "gpt-5.6-sol-2026-08-15",
+        "gpt-4o-2024-08-06",
+        "gpt-4o",
+        "gpt-image-2",
+      ]);
+    });
+
+    it.each([
+      {
+        providerId: "openrouter" as const,
+        rows: [
+          {
+            id: "vendor/vision-model",
+            endpoints: ["/api/v1/chat/completions"],
+            architecture: {
+              input_modalities: ["image", "text"],
+              output_modalities: ["text"],
+            },
+          },
+          {
+            id: "vendor/image-model",
+            endpoints: ["/api/v1/chat/completions"],
+            architecture: { output_modalities: ["image"] },
+          },
+          { id: "vendor/unusable", endpoints: ["/api/v1/responses"] },
+          { id: "vendor/stale", active: false },
+        ],
+        expected: ["vendor/vision-model"],
+      },
+      {
+        providerId: "mistral" as const,
+        rows: [
+          {
+            id: "mistral-small-latest",
+            capabilities: { completion_chat: true, function_calling: true },
+          },
+          {
+            id: "tool-less",
+            capabilities: { completion_chat: true, function_calling: false },
+          },
+          { id: "opaque-123", capabilities: { completion_chat: false } },
+        ],
+        expected: ["mistral-small-latest"],
+      },
+      {
+        providerId: "together" as const,
+        rows: [
+          { id: "qwen/Qwen-Instruct", type: "chat" },
+          { id: "unlabelled-vector-model", type: "embedding" },
+          { id: "black-forest-labs/FLUX.2-dev", type: "image" },
+          { id: "opaque-ranker", type: "rerank" },
+        ],
+        expected: ["qwen/Qwen-Instruct", "black-forest-labs/FLUX.2-dev"],
+      },
+      {
+        providerId: "groq" as const,
+        rows: [{ id: "llama-compatible" }, { id: "whisper-large-v3" }],
+        expected: ["llama-compatible"],
+      },
+      {
+        providerId: "custom" as const,
+        rows: [
+          "qwen-local-Instruct",
+          "opaque-id",
+          "opaque-unsupported",
+          { id: "opaque-unsupported", endpoints: ["/v1/embeddings"] },
+          "my-bge-embedding",
+          "whisper-local",
+        ],
+        expected: ["qwen-local-Instruct", "opaque-id"],
+      },
+    ])(
+      "filters $providerId by supported routes and capabilities",
+      async ({ providerId, rows, expected }) => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: rows }),
+        });
+
+        const result = await fetchProviderModels({
+          providerId,
+          baseUrl:
+            getProviderConfig(providerId).baseUrl || "http://localhost:8080/v1",
+          apiKey: "test",
+          currentModel: "opaque-unsupported",
+        });
+
+        expect(result.models).toEqual(expected);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("reports a reachable catalog without compatible models", async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: ["text-embedding-3-small"] }),
+      });
+      const result = await fetchProviderModels({
+        providerId: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "test",
+        currentModel: "text-embedding-3-small",
+      });
+      expect(result).toEqual({
+        models: [],
+        message: "Connected. No compatible models found.",
+      });
+    });
+
+    it("does not advertise models from a predictions-only provider", async () => {
+      const result = await fetchProviderModels({
+        providerId: "replicate",
+        baseUrl: "https://api.replicate.com/v1",
+        apiKey: "test",
+      });
+      expect(result.models).toEqual([]);
+      expect(result.error).toContain("Predictions API");
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
     it("fetches models for custom provider without API key", async () => {
