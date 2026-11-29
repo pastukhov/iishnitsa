@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 
 it("imports shared runtime dependencies and uses isolated injected storage in real Node", () => {
   const source = `
-    import { sendChatMessage } from "./client/lib/api.ts";
-    import { MemoryStore } from './client/lib/agent/memory.ts';
-    import { buildAgentContext } from './client/lib/agent/context-manager.ts';
-    import { MCPClient } from './client/lib/mcp-client.ts';
-    import { getQueuedChatRequests } from './client/lib/offline-queue.ts';
-    import assert from 'node:assert/strict';
+    const { sendChatMessage } = require("./client/lib/api.ts");
+    const { MemoryStore } = require('./client/lib/agent/memory.ts');
+    const { buildAgentContext } = require('./client/lib/agent/context-manager.ts');
+    const { MCPClient } = require('./client/lib/mcp-client.ts');
+    const { getQueuedChatRequests } = require('./client/lib/offline-queue.ts');
+    const assert = require('node:assert/strict');
     const makeStorage = () => {
       const values = new Map();
       return {getItem: async key => values.get(key) ?? null, setItem: async (key, value) => { values.set(key, value); }};
@@ -31,19 +31,19 @@ it("imports shared runtime dependencies and uses isolated injected storage in re
     main().catch(error => { process.stderr.write(String(error));process.exitCode=1; });
   `;
   expect(
-    execFileSync(
-      process.execPath,
-      ["--import", "tsx", "--input-type=module", "-e", source],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 20000 },
-    ),
+    execFileSync(process.execPath, ["--require", "tsx/cjs", "-e", source], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20000,
+    }),
   ).toBe("portable");
 }, 25000);
 
 it("initializes MCP in real Node using only a fake transport and bundled app metadata", () => {
   const source = `
-    import { MCPClient } from './client/lib/mcp-client.ts';
-    import config from './app.json';
-    import assert from 'node:assert/strict';
+    const { MCPClient } = require('./client/lib/mcp-client.ts');
+    const config = require('./app.json');
+    const assert = require('node:assert/strict');
     const requests = [];
     globalThis.fetch = async (url, options) => {
       assert.equal(url, 'https://mcp.invalid/rpc');
@@ -67,19 +67,19 @@ it("initializes MCP in real Node using only a fake transport and bundled app met
     main().catch(error=>{process.stderr.write(String(error));process.exitCode=1;});
   `;
   expect(
-    execFileSync(
-      process.execPath,
-      ["--import", "tsx", "--input-type=module", "-e", source],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 20000 },
-    ),
+    execFileSync(process.execPath, ["--require", "tsx/cjs", "-e", source], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20000,
+    }),
   ).toBe("mcp portable");
 }, 25000);
 
 it("executes bounded text delegation in real Node without native modules or live fetch", () => {
   const source = `
-    import {sendChatMessage} from './client/lib/api.ts';
-    import {createTextDelegation} from './client/lib/agent/text-delegation.ts';
-    import assert from 'node:assert/strict';
+    const {sendChatMessage} = require('./client/lib/api.ts');
+    const {createTextDelegation} = require('./client/lib/agent/text-delegation.ts');
+    const assert = require('node:assert/strict');
     const endpoint={providerId:'custom',baseUrl:'https://fixture.invalid',apiKey:'fixture-key',model:'fixture'};
     const requests=[];
     globalThis.fetch=async(url,options)=>{
@@ -98,10 +98,10 @@ it("executes bounded text delegation in real Node without native modules or live
     main().catch(error=>{process.stderr.write(String(error));process.exitCode=1;});
   `;
   expect(
-    execFileSync(
-      process.execPath,
-      ["--import", "tsx", "--input-type=module", "-e", source],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 20000 },
-    ),
+    execFileSync(process.execPath, ["--require", "tsx/cjs", "-e", source], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20000,
+    }),
   ).toBe("delegation portable");
 }, 25000);
