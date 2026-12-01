@@ -274,3 +274,21 @@ it("aborts on unmount and releases the shared stream even if the request never s
     responseStatus: "stopped",
   });
 });
+
+it("does not resurrect a deleted assistant message or change another one", async () => {
+  await ask("Delete this answer");
+  const removed = messages()[1];
+  await act(async () => {
+    const state = useChatStore.getState();
+    state.deleteMessage(removed.id);
+    state.addMessage({ role: "assistant", content: "Other message" });
+    runs[0].chunk("Late content");
+  });
+  await press("Stop response");
+  expect(messages().map((message) => message.content)).toEqual([
+    "Delete this answer",
+    "Other message",
+  ]);
+  expect(messages()[1].responseStatus).toBeUndefined();
+  expect(runs[0].options.signal?.aborted).toBe(true);
+});
