@@ -124,6 +124,39 @@ describe("offline-queue", () => {
     expect(await getQueuedChatRequests()).toEqual([]);
   });
 
+  it("rechecks whether dispatch is allowed after loading the queued item", async () => {
+    const item = await enqueueChatRequest(payload());
+    const started = deferred(),
+      release = deferred();
+    const getItem = AsyncStorage.getItem as jest.Mock;
+    const read = getItem.getMockImplementation()!;
+    let canStart = true;
+    // Let the initial snapshot load, then pause its pre-dispatch revalidation.
+    getItem
+      .mockImplementationOnce(read)
+      .mockImplementationOnce(async (...args) => {
+        started.resolve();
+        await release.promise;
+        return read(...args);
+      });
+    const handler = jest.fn(async () => {});
+    const flush = flushQueuedChatRequests({
+      canStart: () => canStart,
+      handler,
+    });
+    await started.promise;
+    canStart = false;
+    release.resolve();
+    expect(await flush).toEqual({ processed: 0, failed: 0, remaining: 1 });
+    expect(handler).not.toHaveBeenCalled();
+    expect(await getQueuedChatRequests()).toEqual([item]);
+    canStart = true;
+    expect(
+      await flushQueuedChatRequests({ canStart: () => canStart, handler }),
+    ).toEqual({ processed: 1, failed: 0, remaining: 0 });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it("retains retry state and new enqueues while respecting the success limit", async () => {
     await enqueueChatRequest(payload("retry"));
     await enqueueChatRequest(payload("success"));

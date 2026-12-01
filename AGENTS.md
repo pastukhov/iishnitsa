@@ -48,6 +48,8 @@
 
 ## Testing Guidelines
 
+- `npm test -- --runInBand client/screens/__tests__/ChatScreen.test.tsx client/lib/__tests__/offline-queue.test.ts client/lib/runtime/__tests__/cancellation.test.ts client/lib/runtime/__tests__/cancellation-trace.test.ts`: verify mobile Stop for send and regenerate, preserved partial history, scope changes, late callbacks, offline replay isolation, and cancellation before or after actual tool dispatch. Included in `check:required`; transports use synthetic data.
+
 - `npm --offline --no-update-notifier run eval:harness`: reproduce the deterministic mobile execution report in `tmp/harness-eval.json` using synthetic SSE/MCP, controlled clocks and regression sensitivity probes. No live services or user data. See `docs/harness-evaluation.md`; scenarios also run in the required Jest suite.
 
 - `npm test -- --runInBand client/lib/__tests__/local-suggestions.test.ts client/components/__tests__/LocalSuggestionsPanel.test.tsx`: verify mobile-only local opt-in, structured signals, fixed replay/decay, inactive review/promotion, retention, scoped deletion, storage races and real panel actions with fictitious data. Included in `check:required`; the panel is explicitly included in coverage. See `docs/local-suggestions.md`.

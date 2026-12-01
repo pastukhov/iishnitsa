@@ -225,6 +225,7 @@ export async function sendChatMessage(
 export async function flushQueuedChatMessages(options: {
   toolPolicy?: ToolPolicyOptions;
   chatId?: string | null;
+  canStart?: () => boolean;
   onChunk: (content: string) => void;
   onItemStart?: () => void;
   onItemFinish?: () => void;
@@ -239,6 +240,7 @@ export async function flushQueuedChatMessages(options: {
       : validateMemoryScope(options.memoryScope);
   const toolPolicy = snapshotToolPolicyOptions(options.toolPolicy);
   return await flushQueuedChatRequests({
+    ...(options.canStart ? { canStart: options.canStart } : {}),
     filter: (item) => {
       if (options.chatId && item.payload.chatId !== options.chatId)
         return false;

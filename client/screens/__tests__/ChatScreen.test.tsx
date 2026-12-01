@@ -1,0 +1,276 @@
+import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import React from "react";
+import { FlatList, TextInput } from "react-native";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import ChatScreen from "../ChatScreen";
+import { sendChatMessage, flushQueuedChatMessages } from "@/lib/api";
+import { requestImageGeneration } from "@/lib/tool-dispatch";
+import { useChatStore, type Chat } from "@/lib/store";
+
+jest.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ dispatch: jest.fn(), navigate: jest.fn() }),
+  DrawerActions: { openDrawer: jest.fn() },
+}));
+jest.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+jest.mock("@expo/vector-icons", () => ({ MaterialIcons: () => null }));
+jest.mock("expo-linear-gradient", () => ({
+  LinearGradient: ({ children }: React.PropsWithChildren) => children,
+}));
+jest.mock("expo-clipboard", () => ({}));
+jest.mock("react-native-markdown-display", () => ({
+  __esModule: true,
+  default: ({ children }: React.PropsWithChildren) => children,
+}));
+jest.mock("@/components/PromptSelectorModal", () => ({
+  PromptSelectorModal: () => null,
+}));
+jest.mock("@/lib/api", () => ({
+  sendChatMessage: jest.fn(),
+  flushQueuedChatMessages: jest.fn(async () => ({
+    processed: 0,
+    failed: 0,
+    remaining: 0,
+  })),
+  testConnection: jest.fn(),
+}));
+jest.mock("@/lib/tool-dispatch", () => ({ requestImageGeneration: jest.fn() }));
+jest.mock("expo-localization", () => ({
+  getLocales: () => [{ languageTag: "en-US" }],
+}));
+
+const send = jest.mocked(sendChatMessage);
+const queue = jest.mocked(flushQueuedChatMessages);
+const generateImage = jest.mocked(requestImageGeneration);
+const initial = useChatStore.getState();
+let screen: ReactTestRenderer;
+let runs: {
+  messages: Parameters<typeof sendChatMessage>[0];
+  chunk: Parameters<typeof sendChatMessage>[2];
+  options: NonNullable<Parameters<typeof sendChatMessage>[5]>;
+  complete: () => void;
+  fail: (error: Error) => void;
+}[];
+
+function chat(id: string): Chat {
+  return {
+    id,
+    title: id,
+    messages: [],
+    createdAt: "2026-01-01",
+    updatedAt: "2026-01-01",
+    promptSelection: "none",
+  };
+}
+
+beforeEach(async () => {
+  runs = [];
+  send.mockImplementation(
+    (messages, _endpoint, chunk, _servers, _enabled, options) =>
+      new Promise<void>((complete, fail) => {
+        runs.push({ messages, chunk, options: options!, complete, fail });
+      }),
+  );
+  useChatStore.setState({
+    ...initial,
+    loadFromStorage: async () => {},
+    isStreaming: false,
+    currentChatId: "one",
+    chats: [chat("one"), chat("two")],
+    settings: {
+      ...initial.settings,
+      memoryAccountId: "account",
+      endpoint: {
+        ...initial.settings.endpoint,
+        providerId: "custom",
+        baseUrl: "https://example.test/v1",
+        model: "fixture-chat",
+      },
+    },
+  });
+  await act(async () => {
+    screen = create(<ChatScreen />);
+  });
+});
+
+afterEach(async () => {
+  await act(async () => screen.unmount());
+  jest.restoreAllMocks();
+});
+
+function button(label: string) {
+  return screen.root
+    .findAllByProps({ accessibilityLabel: label })
+    .find((element) => typeof element.props.onPress === "function");
+}
+
+async function press(label: string) {
+  const target = button(label);
+  expect(target).toBeDefined();
+  await act(async () => {
+    void target!.props.onPress();
+  });
+}
+
+async function ask(text: string) {
+  await act(async () => {
+    screen.root.findByType(TextInput).props.onChangeText(text);
+  });
+  await press("Send message");
+}
+
+const messages = () => useChatStore.getState().getCurrentChat()!.messages;
+
+it("stops a streamed answer, retains partial history and ignores stale callbacks and finally", async () => {
+  await ask("First question");
+  expect(runs).toHaveLength(1);
+  expect(runs[0].options.signal?.aborted).toBe(false);
+  await act(async () => runs[0].chunk("Partial answer"));
+  await press("Stop response");
+
+  expect(runs[0].options.signal?.aborted).toBe(true);
+  expect(messages()[1]).toMatchObject({
+    content: "Partial answer",
+    responseStatus: "stopped",
+  });
+  const savedChats = jest.mocked(AsyncStorage.setItem).mock.calls.at(-1)![1];
+  expect(JSON.parse(savedChats)[0].messages[1]).toMatchObject({
+    content: "Partial answer",
+    responseStatus: "stopped",
+  });
+  expect(screen.root.findByType(TextInput).props.editable).toBe(true);
+
+  await ask("Follow-up");
+  expect(runs[1].messages.map((message) => message.content)).toEqual([
+    "First question",
+    "Partial answer",
+    "Follow-up",
+  ]);
+  await act(async () => {
+    runs[0].chunk("Late content");
+    runs[0].options.onQueued?.("late-queue");
+    runs[0].fail(new Error("Late failure"));
+  });
+  expect(messages()[1].content).toBe("Partial answer");
+  expect(messages()[3].content).toBe("");
+  expect(button("Stop response")).toBeDefined();
+  expect(screen.root.findByType(TextInput).props.editable).toBe(false);
+  await act(async () => {
+    runs[1].chunk("New answer");
+    runs[1].complete();
+  });
+  expect(messages()[3].content).toBe("New answer");
+  expect(button("Stop response")).toBeUndefined();
+});
+
+it("warns that a dispatched MCP tool may have run and stops regeneration too", async () => {
+  await ask("Use a tool");
+  await act(async () => {
+    runs[0].options.onExecutionEvent?.({
+      type: "operation_dispatched",
+      operation: "mcp",
+      attemptId: "attempt",
+      operationId: "operation",
+      runId: "run",
+      sequence: 1,
+      timestampMs: 1,
+    });
+  });
+  await press("Stop response");
+  expect(messages()[1]).toMatchObject({
+    content: "",
+    responseStatus: "stopped-after-mcp-dispatch",
+  });
+  expect(JSON.stringify(screen.toJSON())).toContain(
+    "A tool request was sent. It may have already run.",
+  );
+
+  await act(async () => {
+    const list = screen.root.findByType(FlatList);
+    const bubble = list.props.renderItem({ item: messages()[1], index: 1 });
+    void bubble.props.onRegenerate();
+  });
+  expect(runs[1].messages.map((message) => message.content)).toEqual([
+    "Use a tool",
+  ]);
+  await press("Stop response");
+  expect(runs[1].options.signal?.aborted).toBe(true);
+  expect(messages()[1].responseStatus).toBe("stopped");
+});
+
+it("cancels the owned run on chat or account change even when switching away and back in one batch", async () => {
+  await ask("Original scope");
+  await act(async () => {
+    useChatStore.getState().selectChat("two");
+    useChatStore.getState().selectChat("one");
+  });
+  expect(runs[0].options.signal?.aborted).toBe(true);
+  expect(button("Stop response")).toBeUndefined();
+  await ask("Same chat again");
+  await act(async () => {
+    useChatStore.getState().updateSettings({ memoryAccountId: "new-account" });
+    runs[1].chunk("Wrong scope");
+    runs[1].complete();
+  });
+  expect(runs[1].options.signal?.aborted).toBe(true);
+  expect(messages().some((message) => message.content === "Wrong scope")).toBe(
+    false,
+  );
+  expect(screen.root.findByType(TextInput).props.editable).toBe(true);
+});
+
+it("does not offer Stop for direct image generation or offline replay", async () => {
+  let finishImage!: (
+    value: Awaited<ReturnType<typeof requestImageGeneration>>,
+  ) => void;
+  generateImage.mockImplementation(
+    () => new Promise((resolve) => (finishImage = resolve)),
+  );
+  await act(async () => {
+    useChatStore.getState().updateEndpoint({ model: "gpt-image-1" });
+  });
+  await ask("Draw a circle");
+  expect(generateImage).toHaveBeenCalledTimes(1);
+  expect(button("Stop response")).toBeUndefined();
+  await act(async () => {
+    finishImage({
+      attachment: {
+        id: "image",
+        type: "image",
+        uri: "file:///image.png",
+        mimeType: "image/png",
+      },
+    });
+  });
+
+  const callbacks = queue.mock.calls.at(-1)![0];
+  expect(callbacks.canStart?.()).toBe(true);
+  await act(async () => callbacks.onItemStart?.());
+  expect(screen.root.findByType(TextInput).props.editable).toBe(false);
+  expect(button("Stop response")).toBeUndefined();
+  await act(async () => callbacks.onItemFinish?.());
+});
+
+it("defers a pending replay during a foreground run, even if its probe began earlier", async () => {
+  const replay = queue.mock.calls.at(-1)![0];
+  expect(replay.canStart?.()).toBe(true);
+  await ask("Keep this request separate");
+  expect(replay.canStart?.()).toBe(false);
+  expect(button("Stop response")).toBeDefined();
+  await press("Stop response");
+  expect(replay.canStart?.()).toBe(true);
+});
+
+it("aborts on unmount and releases the shared stream even if the request never settles", async () => {
+  await ask("Keep my partial answer");
+  await act(async () => runs[0].chunk("Partial answer"));
+  await act(async () => screen.unmount());
+  expect(runs[0].options.signal?.aborted).toBe(true);
+  expect(useChatStore.getState().isStreaming).toBe(false);
+  expect(messages()[1]).toMatchObject({
+    content: "Partial answer",
+    responseStatus: "stopped",
+  });
+});
