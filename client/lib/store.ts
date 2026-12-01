@@ -22,6 +22,7 @@ export interface Message {
   content: string;
   timestamp: string;
   attachments?: MessageAttachment[];
+  responseStatus?: "stopped" | "stopped-after-mcp-dispatch";
 }
 
 export interface Chat {
@@ -113,6 +114,13 @@ interface ChatStore {
     message: Omit<Message, "id" | "timestamp" | "attachments"> & {
       attachments?: MessageAttachment[];
     },
+  ) => string;
+  updateAssistantMessage: (
+    chatId: string,
+    messageId: string,
+    update: Partial<
+      Pick<Message, "content" | "attachments" | "responseStatus">
+    >,
   ) => void;
   updateLastAssistantMessage: (
     content: string,
@@ -499,6 +507,38 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
       AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updatedChats));
       return { chats: updatedChats };
+    });
+    return newMessage.id;
+  },
+
+  updateAssistantMessage: (chatId, messageId, update) => {
+    set((state) => {
+      const chat = state.chats.find((entry) => entry.id === chatId);
+      const message = chat?.messages.find(
+        (entry) => entry.id === messageId && entry.role === "assistant",
+      );
+      if (!chat || !message) return state;
+
+      const updatedMessage = { ...message, ...update };
+      if (update.attachments) {
+        updatedMessage.attachments = [
+          ...(message.attachments ?? []),
+          ...update.attachments,
+        ];
+      }
+      const chats = state.chats.map((entry) =>
+        entry === chat
+          ? {
+              ...chat,
+              messages: chat.messages.map((item) =>
+                item === message ? updatedMessage : item,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : entry,
+      );
+      AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chats));
+      return { chats };
     });
   },
 

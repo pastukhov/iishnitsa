@@ -37,6 +37,8 @@ import { AttachedImage } from "@/components/AttachedImage";
 import { Spacing, BorderRadius, Typography, Shadows } from "@/constants/theme";
 import {
   useChatStore,
+  Chat,
+  Settings,
   Message,
   MessageAttachment,
   EndpointConfig,
@@ -223,6 +225,18 @@ function MessageBubble({
             </Markdown>
           )
         ) : null}
+        {message.responseStatus ? (
+          <View accessibilityLiveRegion="polite">
+            <ThemedText style={{ color: theme.textSecondary }}>
+              {t.responseStopped}
+            </ThemedText>
+            {message.responseStatus === "stopped-after-mcp-dispatch" ? (
+              <ThemedText style={{ color: theme.textSecondary }}>
+                {t.stoppedToolWarning}
+              </ThemedText>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -280,8 +294,28 @@ function notifyMemoryWriteFailure() {
   });
 }
 
+type ForegroundRun = {
+  chatId: string;
+  accountId: string;
+  assistantId: string;
+  controller?: AbortController;
+  mcpDispatched: boolean;
+};
+
+function matchesScope(chatId: string, accountId: string) {
+  const state = useChatStore.getState();
+  return (
+    state.currentChatId === chatId &&
+    state.settings.memoryAccountId.trim() === accountId
+  );
+}
+
 export default function ChatScreen() {
   const { theme } = useTheme();
+  const t = useTranslations();
+  const mounted = useRef(false);
+  const foreground = useRef<ForegroundRun | null>(null);
+  const [stoppableRun, setStoppableRun] = useState<ForegroundRun | null>(null);
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const flatListRef = useRef<FlatList>(null);
@@ -304,7 +338,7 @@ export default function ChatScreen() {
   const {
     getCurrentChat,
     addMessage,
-    updateLastAssistantMessage,
+    updateAssistantMessage,
     isStreaming,
     setIsStreaming,
     settings,
@@ -369,7 +403,7 @@ export default function ChatScreen() {
     settings.endpoint.providerId,
   ]);
   const resolveEndpointForRequest = useCallback(
-    async (endpoint: EndpointConfig) => {
+    async (endpoint: EndpointConfig, isCurrent: () => boolean) => {
       const requestBaseUrl =
         endpoint.providerId === "custom"
           ? endpoint.baseUrl.trim()
@@ -398,37 +432,30 @@ export default function ChatScreen() {
         return { endpoint: endpoint };
       }
 
-      setModelsLoading(true);
-      try {
-        const result = await testConnection(endpoint);
-        if (!result.success) {
-          return {
-            error: result.message || "Unable to detect models from the server.",
-          };
-        }
-
-        const detectedModel = result.models?.find(
-          (model) => !isImageGenerationModel(model),
-        );
-        if (!detectedModel) {
-          return {
-            error:
-              "No compatible chat models were returned. Select a model in Settings.",
-          };
-        }
-
-        if (useChatStore.getState().settings.endpoint === endpoint) {
-          updateEndpoint({ model: detectedModel });
-        }
+      const result = await testConnection(endpoint);
+      if (!result.success) {
         return {
-          endpoint: {
-            ...endpoint,
-            model: detectedModel,
-          },
+          error: result.message || "Unable to detect models from the server.",
         };
-      } finally {
-        setModelsLoading(false);
       }
+
+      const detectedModel = result.models?.find(
+        (model) => !isImageGenerationModel(model),
+      );
+      if (!detectedModel) {
+        return {
+          error:
+            "No compatible chat models were returned. Select a model in Settings.",
+        };
+      }
+
+      if (
+        isCurrent() &&
+        useChatStore.getState().settings.endpoint === endpoint
+      ) {
+        updateEndpoint({ model: detectedModel });
+      }
+      return { endpoint: { ...endpoint, model: detectedModel } };
     },
     [updateEndpoint],
   );
@@ -453,41 +480,84 @@ export default function ChatScreen() {
     return unsubscribe;
   }, []);
 
+  const finishForeground = useCallback(
+    (run: ForegroundRun, stop = false) => {
+      if (foreground.current !== run) return;
+      foreground.current = null;
+      if (stop && run.controller) {
+        run.controller.abort();
+        // A chat switch can still mark the original message. An account switch
+        // must not write a response into the newly selected account's state.
+        if (
+          useChatStore.getState().settings.memoryAccountId.trim() ===
+          run.accountId
+        ) {
+          updateAssistantMessage(run.chatId, run.assistantId, {
+            responseStatus: run.mcpDispatched
+              ? "stopped-after-mcp-dispatch"
+              : "stopped",
+          });
+        }
+      }
+      if (mounted.current) setStoppableRun(null);
+      setIsStreaming(false);
+    },
+    [setIsStreaming, updateAssistantMessage],
+  );
+
+  useEffect(() => {
+    mounted.current = true;
+    const unsubscribe = useChatStore.subscribe(() => {
+      const run = foreground.current;
+      if (run && !matchesScope(run.chatId, run.accountId)) {
+        finishForeground(run, true);
+      }
+    });
+    return () => {
+      mounted.current = false;
+      unsubscribe();
+      const run = foreground.current;
+      if (run) finishForeground(run, true);
+    };
+  }, [finishForeground]);
+
   useEffect(() => {
     const flushQueued = async () => {
       if (!currentChat?.id || isStreaming || !isOnline) return;
       const requestChatId = currentChat.id;
       const requestAccountId = settings.memoryAccountId.trim();
-      const isCurrentRequest = () => {
-        const state = useChatStore.getState();
-        return (
-          state.currentChatId === requestChatId &&
-          state.settings.memoryAccountId.trim() === requestAccountId
-        );
+      const isCurrentRequest = () =>
+        mounted.current && matchesScope(requestChatId, requestAccountId);
+      let assistantId: string | undefined;
+      const canStart = () =>
+        isCurrentRequest() && !useChatStore.getState().isStreaming;
+      const updateQueuedMessage = (content: string) => {
+        if (assistantId && isCurrentRequest()) {
+          updateAssistantMessage(requestChatId, assistantId, { content });
+        }
       };
       await flushQueuedChatMessages({
-        chatId: currentChat.id,
-        onMemoryError: notifyMemoryWriteFailure,
-        memoryScope: settings.memoryAccountId.trim()
-          ? {
-              accountId: settings.memoryAccountId.trim(),
-              chatId: currentChat.id,
-            }
-          : undefined,
-        onChunk: (chunk) => {
-          if (isCurrentRequest()) updateLastAssistantMessage(chunk);
+        chatId: requestChatId,
+        canStart,
+        onMemoryError: () => {
+          if (isCurrentRequest()) notifyMemoryWriteFailure();
         },
+        memoryScope: requestAccountId
+          ? { accountId: requestAccountId, chatId: requestChatId }
+          : undefined,
+        onChunk: updateQueuedMessage,
         onItemStart: () => {
-          if (!isCurrentRequest()) return;
-          addMessage({ role: "assistant", content: "" });
+          if (!canStart()) return;
           setIsStreaming(true);
+          assistantId = addMessage({ role: "assistant", content: "" });
         },
         onItemFinish: () => {
+          if (!assistantId) return;
+          assistantId = undefined;
           setIsStreaming(false);
         },
         onItemError: (error: any) => {
-          if (!isCurrentRequest()) return;
-          updateLastAssistantMessage(
+          updateQueuedMessage(
             `Error: ${error?.message || "Failed to get response from AI"}`,
           );
         },
@@ -503,13 +573,13 @@ export default function ChatScreen() {
       });
     };
 
-    flushQueued();
+    void flushQueued();
   }, [
     currentChat?.id,
     isStreaming,
     isOnline,
     addMessage,
-    updateLastAssistantMessage,
+    updateAssistantMessage,
     setIsStreaming,
     settings.memoryAccountId,
     settings.memoryEnabled,
@@ -539,112 +609,114 @@ export default function ChatScreen() {
     }
   }, [messages.length]);
 
-  const handleSend = useCallback(async () => {
-    const text = inputText.trim();
-    const hasAttachments = pendingAttachments.length > 0;
-    if ((!text && !hasAttachments) || isStreaming) return;
-
-    if (Platform.OS !== "web") {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }
-
-    const initialState = useChatStore.getState();
-    const requestSettings = initialState.settings;
-    if (!initialState.getCurrentChat()) initialState.createNewChat();
-    const attachmentsToSend = [...pendingAttachments];
-    setInputText("");
-    setPendingAttachments([]);
-    addMessage({
-      role: "user",
-      content: text,
-      attachments: hasAttachments ? attachmentsToSend : undefined,
-    });
-
-    const requestChat = useChatStore.getState().getCurrentChat();
-    if (!requestChat) return;
-    // Capture persisted message IDs before appending the assistant placeholder.
-    const allMessages = [...requestChat.messages];
-    const requestChatPrompt =
-      requestChat.promptSelection === "preset" && requestChat.promptId
-        ? getPromptById(requestChat.promptId)?.prompt
-        : undefined;
-    const isCurrentRequest = () => {
-      const state = useChatStore.getState();
-      return (
-        state.currentChatId === requestChat.id &&
-        state.settings.memoryAccountId.trim() ===
-          requestSettings.memoryAccountId.trim()
-      );
-    };
-    const updateRequestMessage = (
-      content: string,
-      attachments?: MessageAttachment[],
+  const runForeground = useCallback(
+    async (
+      requestChat: Chat,
+      requestSettings: Settings,
+      history: Message[],
+      userText: string,
     ) => {
-      if (isCurrentRequest()) updateLastAssistantMessage(content, attachments);
-    };
-    const resolution = await resolveEndpointForRequest(
-      requestSettings.endpoint,
-    );
-    if (!isCurrentRequest()) return;
-    if (!resolution.endpoint) {
-      addMessage({
-        role: "assistant",
-        content:
-          resolution.error ||
-          "Please configure your API endpoint in Settings first.",
-      });
-      return;
-    }
+      const effectiveModel =
+        requestSettings.endpoint.model || autoResolvedModel;
+      const generatesImage =
+        Boolean(userText) && isImageGenerationModel(effectiveModel);
+      const assistantId = addMessage({ role: "assistant", content: "" });
+      const run: ForegroundRun = {
+        chatId: requestChat.id,
+        accountId: requestSettings.memoryAccountId.trim(),
+        assistantId,
+        controller: generatesImage ? undefined : new AbortController(),
+        mcpDispatched: false,
+      };
+      foreground.current = run;
+      setIsStreaming(true);
+      if (run.controller) setStoppableRun(run);
 
-    const requestEndpoint = resolution.endpoint;
-    const effectiveModel = requestEndpoint.model || autoResolvedModel;
-    const isImageGen = isImageGenerationModel(effectiveModel);
+      const isCurrent = () =>
+        foreground.current === run && matchesScope(run.chatId, run.accountId);
+      const updateMessage = (
+        content: string,
+        attachments?: MessageAttachment[],
+      ) => {
+        if (isCurrent()) {
+          updateAssistantMessage(run.chatId, run.assistantId, {
+            content,
+            ...(attachments ? { attachments } : {}),
+          });
+        }
+      };
+      try {
+        const resolution = await resolveEndpointForRequest(
+          requestSettings.endpoint,
+          isCurrent,
+        );
+        if (!isCurrent()) return;
+        if (!resolution.endpoint) {
+          updateMessage(
+            resolution.error ||
+              "Please configure your API endpoint in Settings first.",
+          );
+          return;
+        }
 
-    setIsStreaming(true);
-    addMessage({ role: "assistant", content: "" });
+        if (generatesImage) {
+          updateMessage("Generating image...");
+          const result = await requestImageGeneration(
+            resolution.endpoint,
+            userText,
+          );
+          updateMessage(result.revisedPrompt ?? "", [result.attachment]);
+          return;
+        }
 
-    try {
-      if (isImageGen && text) {
-        updateRequestMessage("Generating image...");
-        const result = await requestImageGeneration(requestEndpoint, text);
-        const caption = result.revisedPrompt ? result.revisedPrompt : "";
-        updateRequestMessage(caption, [result.attachment]);
-      } else {
+        const messages = history.filter(
+          (message) =>
+            message.role !== "assistant" ||
+            message.content ||
+            message.attachments?.length,
+        );
+        const requestChatPrompt =
+          requestChat.promptSelection === "preset" && requestChat.promptId
+            ? getPromptById(requestChat.promptId)?.prompt
+            : undefined;
         let currentContent = "";
         await sendChatMessage(
-          allMessages,
-          requestEndpoint,
+          messages,
+          resolution.endpoint,
           (chunk) => {
+            if (!isCurrent()) return;
             currentContent = chunk;
-            updateRequestMessage(chunk);
+            updateMessage(chunk);
           },
           requestSettings.mcpServers,
           requestSettings.mcpEnabled,
           {
+            signal: run.controller?.signal,
             queueOnFailure: true,
-            chatId: requestChat.id,
-            onMemoryError: notifyMemoryWriteFailure,
-            memoryScope:
-              requestSettings.memoryAccountId.trim() && requestChat.id
-                ? {
-                    accountId: requestSettings.memoryAccountId.trim(),
-                    chatId: requestChat.id,
-                  }
-                : undefined,
+            chatId: run.chatId,
+            onExecutionEvent: (event) => {
+              if (
+                isCurrent() &&
+                event.type === "operation_dispatched" &&
+                event.operation === "mcp"
+              ) {
+                run.mcpDispatched = true;
+              }
+            },
+            onMemoryError: () => {
+              if (isCurrent()) notifyMemoryWriteFailure();
+            },
+            memoryScope: run.accountId
+              ? { accountId: run.accountId, chatId: run.chatId }
+              : undefined,
             onQueued: () => {
-              updateRequestMessage(
-                "Queued. Will retry when you're back online.",
-              );
+              updateMessage("Queued. Will retry when you're back online.");
             },
             onDecision: (decision) => {
-              if (!isCurrentRequest()) return;
-              setLastDecision({
-                providerId: decision.providerId,
-                model: decision.model,
-              });
+              if (isCurrent()) setLastDecision(decision);
             },
             onAttachment: (attachment) => {
-              updateRequestMessage(currentContent, [attachment]);
+              updateMessage(currentContent, [attachment]);
             },
             systemPrompt: getEffectiveSystemPrompt(requestSettings),
             memorySettings: {
@@ -661,24 +733,57 @@ export default function ChatScreen() {
             chatPrompt: requestChatPrompt,
           },
         );
+      } catch (error: any) {
+        updateMessage(
+          `Error: ${error?.message || "Failed to get response from AI"}`,
+        );
+      } finally {
+        finishForeground(run);
       }
-    } catch (error: any) {
-      updateRequestMessage(
-        `Error: ${error.message || "Failed to get response from AI"}`,
-      );
-    } finally {
-      setIsStreaming(false);
+    },
+    [
+      addMessage,
+      updateAssistantMessage,
+      setIsStreaming,
+      autoResolvedModel,
+      resolveEndpointForRequest,
+      finishForeground,
+    ],
+  );
+
+  const handleSend = useCallback(() => {
+    const text = inputText.trim();
+    const hasAttachments = pendingAttachments.length > 0;
+    const state = useChatStore.getState();
+    if ((!text && !hasAttachments) || state.isStreaming) return;
+
+    if (Platform.OS !== "web") {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
-  }, [
-    inputText,
-    pendingAttachments,
-    isStreaming,
-    addMessage,
-    updateLastAssistantMessage,
-    setIsStreaming,
-    autoResolvedModel,
-    resolveEndpointForRequest,
-  ]);
+
+    if (!state.getCurrentChat()) state.createNewChat();
+    setInputText("");
+    setPendingAttachments([]);
+    addMessage({
+      role: "user",
+      content: text,
+      attachments: hasAttachments ? pendingAttachments : undefined,
+    });
+
+    const requestChat = state.getCurrentChat();
+    if (requestChat) {
+      void runForeground(
+        requestChat,
+        state.settings,
+        requestChat.messages,
+        text,
+      );
+    }
+  }, [addMessage, inputText, pendingAttachments, runForeground]);
+
+  const canSend =
+    Boolean(inputText.trim() || pendingAttachments.length > 0) && !isStreaming;
+  const composerActionEnabled = Boolean(stoppableRun) || canSend;
 
   const openDrawer = () => {
     navigation.dispatch(DrawerActions.openDrawer());
@@ -706,143 +811,28 @@ export default function ChatScreen() {
   );
 
   const handleRegenerateMessage = useCallback(
-    async (messageIndex: number) => {
-      if (isStreaming) return;
-
+    (messageIndex: number) => {
       const state = useChatStore.getState();
-      const requestSettings = state.settings;
+      if (state.isStreaming) return;
       const requestChat = state.getCurrentChat();
       if (!requestChat) return;
-      const requestChatPrompt =
-        requestChat.promptSelection === "preset" && requestChat.promptId
-          ? getPromptById(requestChat.promptId)?.prompt
-          : undefined;
-      const isCurrentRequest = () => {
-        const latest = useChatStore.getState();
-        return (
-          latest.currentChatId === requestChat.id &&
-          latest.settings.memoryAccountId.trim() ===
-            requestSettings.memoryAccountId.trim()
-        );
-      };
-      const updateRequestMessage = (
-        content: string,
-        attachments?: MessageAttachment[],
-      ) => {
-        if (isCurrentRequest())
-          updateLastAssistantMessage(content, attachments);
-      };
-      // Reuse the original persisted user ID for regeneration.
-      const lastUserMsg = requestChat.messages
-        .slice(0, messageIndex)
+
+      // Reuse the original persisted user message and its ID for regeneration.
+      const history = requestChat.messages.slice(0, messageIndex);
+      const lastUserMsg = [...history]
         .reverse()
-        .find((m) => m.role === "user");
+        .find((message) => message.role === "user");
       if (!lastUserMsg) return;
 
-      // Delete the AI message and everything after it
       deleteMessagesFromIndex(messageIndex);
-
-      const resolution = await resolveEndpointForRequest(
-        requestSettings.endpoint,
+      void runForeground(
+        requestChat,
+        state.settings,
+        history,
+        lastUserMsg.content,
       );
-      if (!isCurrentRequest()) return;
-      if (!resolution.endpoint) {
-        addMessage({
-          role: "assistant",
-          content:
-            resolution.error ||
-            "Please configure your API endpoint in Settings first.",
-        });
-        return;
-      }
-
-      const requestEndpoint = resolution.endpoint;
-      const effectiveModel = requestEndpoint.model || autoResolvedModel;
-      const isImageGen = isImageGenerationModel(effectiveModel);
-
-      setIsStreaming(true);
-      addMessage({ role: "assistant", content: "" });
-
-      try {
-        if (isImageGen && lastUserMsg.content) {
-          updateRequestMessage("Generating image...");
-          const result = await requestImageGeneration(
-            requestEndpoint,
-            lastUserMsg.content,
-          );
-          const caption = result.revisedPrompt ? result.revisedPrompt : "";
-          updateRequestMessage(caption, [result.attachment]);
-        } else {
-          const allMessages = requestChat.messages.slice(0, messageIndex);
-          let currentContent = "";
-          await sendChatMessage(
-            allMessages,
-            requestEndpoint,
-            (chunk) => {
-              currentContent = chunk;
-              updateRequestMessage(chunk);
-            },
-            requestSettings.mcpServers,
-            requestSettings.mcpEnabled,
-            {
-              queueOnFailure: true,
-              chatId: requestChat.id,
-              onMemoryError: notifyMemoryWriteFailure,
-              memoryScope:
-                requestSettings.memoryAccountId.trim() && requestChat.id
-                  ? {
-                      accountId: requestSettings.memoryAccountId.trim(),
-                      chatId: requestChat.id,
-                    }
-                  : undefined,
-              onQueued: () => {
-                updateRequestMessage(
-                  "Queued. Will retry when you're back online.",
-                );
-              },
-              onDecision: (decision) => {
-                if (!isCurrentRequest()) return;
-                setLastDecision({
-                  providerId: decision.providerId,
-                  model: decision.model,
-                });
-              },
-              onAttachment: (attachment) => {
-                updateRequestMessage(currentContent, [attachment]);
-              },
-              systemPrompt: getEffectiveSystemPrompt(requestSettings),
-              memorySettings: {
-                enabled: requestSettings.memoryEnabled,
-                autoSave: requestSettings.memoryAutoSave,
-                autoSummary:
-                  requestSettings.memoryAutoSummary &&
-                  Boolean(requestChat.memorySummaryEnabled ?? true),
-                limit: requestSettings.memoryLimit,
-                minImportance: requestSettings.memoryMinImportance,
-                summaryTtlMs:
-                  requestSettings.memorySummaryTtlDays * 24 * 60 * 60 * 1000,
-              },
-              chatPrompt: requestChatPrompt,
-            },
-          );
-        }
-      } catch (error: any) {
-        updateRequestMessage(
-          `Error: ${error.message || "Failed to get response from AI"}`,
-        );
-      } finally {
-        setIsStreaming(false);
-      }
     },
-    [
-      isStreaming,
-      deleteMessagesFromIndex,
-      addMessage,
-      updateLastAssistantMessage,
-      setIsStreaming,
-      autoResolvedModel,
-      resolveEndpointForRequest,
-    ],
+    [deleteMessagesFromIndex, runForeground],
   );
 
   const handlePickImage = useCallback(async (source: "library" | "camera") => {
@@ -1021,6 +1011,7 @@ export default function ChatScreen() {
             const isEmptyAssistant =
               item.role === "assistant" &&
               !item.content &&
+              !item.responseStatus &&
               (!item.attachments || item.attachments.length === 0);
             if (isEmptyAssistant) {
               return null;
@@ -1118,18 +1109,17 @@ export default function ChatScreen() {
               accessibilityLabel="Message input"
             />
             <Pressable
-              onPress={handleSend}
-              disabled={
-                (!inputText.trim() && pendingAttachments.length === 0) ||
-                isStreaming
+              onPress={
+                stoppableRun
+                  ? () => finishForeground(stoppableRun, true)
+                  : handleSend
               }
+              disabled={!composerActionEnabled}
               accessibilityRole="button"
-              accessibilityLabel="Send message"
-              accessibilityState={{
-                disabled:
-                  (!inputText.trim() && pendingAttachments.length === 0) ||
-                  isStreaming,
-              }}
+              accessibilityLabel={
+                stoppableRun ? t.stopResponse : "Send message"
+              }
+              accessibilityState={{ disabled: !composerActionEnabled }}
               android_ripple={{
                 color: theme.primaryContainer,
                 borderless: true,
@@ -1137,23 +1127,18 @@ export default function ChatScreen() {
               style={({ pressed }) => [
                 styles.sendButton,
                 {
-                  backgroundColor:
-                    (inputText.trim() || pendingAttachments.length > 0) &&
-                    !isStreaming
-                      ? theme.primary
-                      : theme.surfaceVariant,
+                  backgroundColor: composerActionEnabled
+                    ? theme.primary
+                    : theme.surfaceVariant,
                 },
                 Platform.OS === "ios" && pressed && { opacity: 0.8 },
               ]}
             >
               <MaterialIcons
-                name="send"
+                name={stoppableRun ? "stop" : "send"}
                 size={20}
                 color={
-                  (inputText.trim() || pendingAttachments.length > 0) &&
-                  !isStreaming
-                    ? theme.buttonText
-                    : theme.textSecondary
+                  composerActionEnabled ? theme.buttonText : theme.textSecondary
                 }
               />
             </Pressable>

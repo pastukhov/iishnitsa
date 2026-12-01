@@ -131,6 +131,7 @@ export async function flushQueuedChatRequests(options: {
   filter?: (item: QueuedChatRequest) => boolean;
   maxItems?: number;
   shouldRetry?: (error: unknown) => boolean;
+  canStart?: () => boolean;
 }): Promise<{ processed: number; failed: number; remaining: number }> {
   return withQueueFlush(async () => {
     const queue = await withQueueStorage(loadQueue);
@@ -149,7 +150,8 @@ export async function flushQueuedChatRequests(options: {
           const current = await loadQueue();
           if (
             cancelledQueueIds.has(item.id) ||
-            !current.some((entry) => entry.id === item.id)
+            !current.some((entry) => entry.id === item.id) ||
+            options.canStart?.() === false
           )
             return undefined;
           try {

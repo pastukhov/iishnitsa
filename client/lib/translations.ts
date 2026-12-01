@@ -27,6 +27,9 @@ export const TRANSLATIONS = {
     copy: "Copy",
     deleteMessage: "Delete Message",
     regenerate: "Regenerate",
+    stopResponse: "Stop response",
+    responseStopped: "Response stopped",
+    stoppedToolWarning: "A tool request was sent. It may have already run.",
 
     // Undo actions
     chatDeleted: "Chat deleted",
@@ -83,6 +86,10 @@ export const TRANSLATIONS = {
     copy: "Копировать",
     deleteMessage: "Удалить сообщение",
     regenerate: "Перегенерировать",
+    stopResponse: "Остановить ответ",
+    responseStopped: "Ответ остановлен",
+    stoppedToolWarning:
+      "Запрос к инструменту отправлен. Он мог уже выполниться.",
 
     // Undo actions
     chatDeleted: "Чат удалён",

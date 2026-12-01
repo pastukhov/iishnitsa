@@ -114,6 +114,43 @@ describe("automatic replay after tool execution", () => {
     (generateImage as jest.Mock).mockReset();
   });
 
+  it("does not start a replay while the foreground owns the composer", async () => {
+    const queued = await enqueueChatRequest({
+      ...payload,
+      chatId: "chat-1",
+      mcpEnabled: false,
+    });
+    let canStart = false;
+    const onChunk = jest.fn();
+    const onItemStart = jest.fn();
+    const options = {
+      chatId: "chat-1",
+      canStart: () => canStart,
+      onChunk,
+      onItemStart,
+    };
+
+    await expect(flushQueuedChatMessages(options)).resolves.toEqual({
+      processed: 0,
+      failed: 0,
+      remaining: 1,
+    });
+    expect(await getQueuedChatRequests()).toEqual([queued]);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onItemStart).not.toHaveBeenCalled();
+
+    canStart = true;
+    mockFetch.mockResolvedValueOnce(response({ content: "Queued reply" }));
+    await expect(flushQueuedChatMessages(options)).resolves.toEqual({
+      processed: 1,
+      failed: 0,
+      remaining: 0,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(onItemStart).toHaveBeenCalledTimes(1);
+    expect(onChunk).toHaveBeenCalledWith("Queued reply");
+  });
+
   function streamedTool(complete: boolean) {
     const data = {
       choices: [
