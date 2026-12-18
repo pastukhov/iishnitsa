@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import React from "react";
 import { ActionSheetIOS, FlatList, TextInput } from "react-native";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { PromptSelectorModal } from "@/components/PromptSelectorModal";
 import ChatScreen from "../ChatScreen";
 import { sendChatMessage, flushQueuedChatMessages } from "@/lib/api";
 import { requestImageGeneration } from "@/lib/tool-dispatch";
@@ -336,6 +337,53 @@ it("stops a streamed answer, retains partial history and ignores stale callbacks
   expect(messages()[3].content).toBe("New answer");
   expect(button("Stop response")).toBeUndefined();
 });
+
+it("dismisses the replacement prompt picker without changing the restored preset", async () => {
+  const saved: Chat = {
+    ...chat("one"),
+    promptSelection: "preset",
+    promptId: "preset1",
+  };
+  const modal = () => screen.root.findByType(PromptSelectorModal).props;
+  await act(async () => {
+    useChatStore.setState({ chats: [saved] });
+  });
+  await act(async () => useChatStore.getState().deleteChat(saved.id));
+  expect(modal().visible).toBe(true);
+  const staleClose = modal().onClose;
+  await act(async () => useChatStore.getState().restoreChat(saved));
+  expect(modal().visible).toBe(false);
+  await act(async () => {
+    staleClose();
+    modal().onClose();
+  });
+  expect(useChatStore.getState().getCurrentChat()).toMatchObject({
+    promptSelection: "preset",
+    promptId: "preset1",
+  });
+});
+
+it.each([false, true])(
+  "restores a deleted draft only within its account (switch=%s)",
+  async (switchAccount) => {
+    const saved = useChatStore.getState().getCurrentChat()!;
+    const input = () => screen.root.findByType(TextInput).props;
+    await act(async () => {
+      input().onChangeText("private");
+    });
+    await act(async () => useChatStore.getState().deleteChat(saved.id));
+    expect(input().value).toBe("");
+    if (switchAccount)
+      await act(async () =>
+        useChatStore.getState().updateSettings({ memoryAccountId: "other" }),
+      );
+    await act(async () => {
+      useChatStore.getState().restoreChat(saved);
+      useChatStore.getState().selectChat(saved.id);
+    });
+    expect(input().value).toBe(switchAccount ? "" : "private");
+  },
+);
 
 it("warns that a dispatched MCP tool may have run and stops regeneration too", async () => {
   await ask("Use a tool");

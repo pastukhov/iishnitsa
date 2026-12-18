@@ -1013,6 +1013,36 @@ describe("useChatStore", () => {
   });
 
   describe("loadFromStorage", () => {
+    it.each(["{", "null"])(
+      "preserves valid history and current chat when stored settings are malformed (%s)",
+      async (record) => {
+        const chats = [
+          {
+            id: "saved",
+            messages: [{ id: "question", role: "user", content: "keep" }],
+          },
+        ];
+        (AsyncStorage.getItem as jest.Mock).mockImplementation(
+          async (key: string) => {
+            if (key === "@ai_agent_chats") return JSON.stringify(chats);
+            if (key === "@ai_agent_current_chat") return "saved";
+            if (key === "@ai_agent_settings") return record;
+            return null;
+          },
+        );
+        await useChatStore.getState().loadFromStorage();
+        expect(useChatStore.getState()).toMatchObject({
+          chats,
+          currentChatId: "saved",
+          settings: { memoryAccountId: "" },
+        });
+        expect(AsyncStorage.setItem).not.toHaveBeenCalledWith(
+          "@ai_agent_chats",
+          expect.anything(),
+        );
+      },
+    );
+
     it("loads chats from AsyncStorage", async () => {
       const mockChats: Chat[] = [
         {

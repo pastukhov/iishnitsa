@@ -352,7 +352,11 @@ export default function ChatScreen() {
   const followLatest = useRef(true);
   const dragging = useRef(false);
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
-  const [promptSelectorVisible, setPromptSelectorVisible] = useState(false);
+  const activeDrafts = useRef(drafts);
+  const publishDrafts = useCallback((next: Map<string, Draft>) => {
+    activeDrafts.current = next;
+    setDrafts(next);
+  }, []);
   const [modelSelectorVisible, setModelSelectorVisible] = useState(false);
   const [modelCatalog, setModelCatalog] = useState<{
     endpoint: EndpointConfig;
@@ -392,33 +396,56 @@ export default function ChatScreen() {
         (draftId && !state.chats.some((chat) => chat.id === draftId))
       )
         return;
-      setDrafts((prev) => {
-        const next = new Map(prev);
-        const draft = edit(prev.get(draftId) ?? emptyDraft);
-        if (draft.text || draft.attachments.length) next.set(draftId, draft);
-        else next.delete(draftId);
-        return next;
-      });
+      const next = new Map(activeDrafts.current);
+      const draft = edit(next.get(draftId) ?? emptyDraft);
+      if (draft.text || draft.attachments.length) next.set(draftId, draft);
+      else next.delete(draftId);
+      publishDrafts(next);
     },
-    [accountId, draftId],
+    [accountId, draftId, publishDrafts],
   );
 
-  useEffect(
-    () =>
-      useChatStore.subscribe((state, previous) => {
-        if (
-          previous.settings.memoryAccountId !== state.settings.memoryAccountId
-        ) {
-          setDrafts(new Map());
-        } else if (state.chats.length < previous.chats.length) {
-          const remaining = new Set(state.chats.map((chat) => chat.id));
-          setDrafts(
-            (prev) => new Map([...prev].filter(([id]) => remaining.has(id))),
-          );
+  useEffect(() => {
+    // Undo restores the original Chat object. Never retain a deleted chat
+    // or give a newly created chat with the same ID its private draft.
+    let deleted = new WeakMap<Chat, Draft>();
+    return useChatStore.subscribe((state, previous) => {
+      if (
+        previous.settings.memoryAccountId !== state.settings.memoryAccountId
+      ) {
+        deleted = new WeakMap();
+        publishDrafts(new Map());
+        return;
+      }
+      // Streaming updates change message content, not chat membership.
+      if (
+        state.chats === previous.chats ||
+        (state.chats.length === previous.chats.length &&
+          state.chats.every((chat, i) => chat.id === previous.chats[i].id))
+      )
+        return;
+      let next: Map<string, Draft> | undefined;
+      const active = activeDrafts.current;
+      if (active.size) {
+        const ids = new Set(state.chats.map((chat) => chat.id));
+        for (const chat of previous.chats) {
+          const draft = active.get(chat.id);
+          if (draft && !ids.has(chat.id)) {
+            deleted.set(chat, draft);
+            (next ??= new Map(active)).delete(chat.id);
+          }
         }
-      }),
-    [],
-  );
+      }
+      for (const chat of state.chats) {
+        const draft = deleted.get(chat);
+        if (draft) {
+          deleted.delete(chat);
+          (next ??= new Map(active)).set(chat.id, draft);
+        }
+      }
+      if (next) publishDrafts(next);
+    });
+  }, [publishDrafts]);
   const modelOptions =
     modelCatalog?.endpoint === settings.endpoint ? modelCatalog.models : [];
   const messages = useMemo(() => currentChat?.messages || [], [currentChat]);
@@ -725,15 +752,9 @@ export default function ChatScreen() {
     memorySummaryEnabled,
   ]);
 
-  useEffect(() => {
-    if (!currentChat) return;
-    if (
-      currentChat.messages.length === 0 &&
-      currentChat.promptSelection === "unset"
-    ) {
-      setPromptSelectorVisible(true);
-    }
-  }, [currentChat]);
+  const promptSelectorVisible =
+    currentChat?.messages.length === 0 &&
+    currentChat.promptSelection === "unset";
 
   useEffect(() => {
     dragging.current = false;
@@ -1047,31 +1068,19 @@ export default function ChatScreen() {
 
   const handlePromptSelect = useCallback(
     (prompt: SystemPrompt | null) => {
-      if (!currentChat) return;
-      if (prompt) {
-        setChatPromptSelection(currentChat.id, {
-          mode: "preset",
-          promptId: prompt.id,
-        });
-      } else {
-        setChatPromptSelection(currentChat.id, {
-          mode: "none",
-          promptId: null,
-        });
-      }
-      setPromptSelectorVisible(false);
+      if (
+        !currentChat ||
+        !promptSelectorVisible ||
+        useChatStore.getState().getCurrentChat() !== currentChat
+      )
+        return;
+      setChatPromptSelection(currentChat.id, {
+        mode: prompt ? "preset" : "none",
+        promptId: prompt?.id ?? null,
+      });
     },
-    [currentChat, setChatPromptSelection],
+    [currentChat, promptSelectorVisible, setChatPromptSelection],
   );
-
-  const handlePromptClose = useCallback(() => {
-    if (!currentChat) return;
-    setChatPromptSelection(currentChat.id, {
-      mode: "none",
-      promptId: null,
-    });
-    setPromptSelectorVisible(false);
-  }, [currentChat, setChatPromptSelection]);
 
   const handleOpenModelSelector = useCallback(async () => {
     if (Platform.OS !== "web") {
@@ -1349,7 +1358,7 @@ export default function ChatScreen() {
       </KeyboardAvoidingView>
       <PromptSelectorModal
         visible={promptSelectorVisible}
-        onClose={handlePromptClose}
+        onClose={() => handlePromptSelect(null)}
         onSelect={handlePromptSelect}
       />
       <Modal
