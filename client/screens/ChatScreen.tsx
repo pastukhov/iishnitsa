@@ -335,7 +335,8 @@ const queuedNotice = "Queued. Will retry when you're back online.";
 function isModelContext(message: Message) {
   return (
     message.role !== "assistant" ||
-    (message.content !== queuedNotice &&
+    (!message.diagnostic &&
+      message.content !== queuedNotice &&
       Boolean(message.content || message.attachments?.length))
   );
 }
@@ -770,6 +771,7 @@ export default function ChatScreen() {
       requestSettings: Settings,
       history: Message[],
       userText: string,
+      original?: Message[],
     ) => {
       const effectiveModel =
         requestSettings.endpoint.model || autoResolvedModel;
@@ -800,6 +802,19 @@ export default function ChatScreen() {
           });
         }
       };
+      const failMessage = (content: string) => {
+        if (original) {
+          useChatStore
+            .getState()
+            .restoreRegeneration(run.chatId, run.assistantId, original);
+          if (isCurrent()) Alert.alert(content);
+        } else {
+          updateAssistantMessage(run.chatId, run.assistantId, {
+            content,
+            diagnostic: true,
+          });
+        }
+      };
       let currentContent = "";
       try {
         const resolution = await resolveEndpointForRequest(
@@ -808,7 +823,7 @@ export default function ChatScreen() {
         );
         if (!isCurrent()) return;
         if (!resolution.endpoint) {
-          updateMessage(
+          failMessage(
             resolution.error ||
               "Please configure your API endpoint in Settings first.",
           );
@@ -836,13 +851,12 @@ export default function ChatScreen() {
               });
           } catch (error) {
             if (valid)
-              updateAssistantMessage(run.chatId, run.assistantId, {
-                content:
-                  "Error: " +
+              failMessage(
+                "Error: " +
                   (error instanceof Error
                     ? error.message
                     : "Image generation failed"),
-              });
+              );
           } finally {
             unsubscribe();
           }
@@ -867,7 +881,7 @@ export default function ChatScreen() {
           requestSettings.mcpEnabled,
           {
             signal: run.controller?.signal,
-            queueOnFailure: true,
+            queueOnFailure: !original,
             assistantId,
             chatId: run.chatId,
             onExecutionEvent: (event) => {
@@ -910,11 +924,12 @@ export default function ChatScreen() {
           },
         );
       } catch (error: any) {
-        if (currentContent) {
+        if (!isCurrent()) return;
+        if (currentContent && !original) {
           finishForeground(run, true);
           return;
         }
-        updateMessage(
+        failMessage(
           `Error: ${error?.message || "Failed to get response from AI"}`,
         );
       } finally {
@@ -997,12 +1012,14 @@ export default function ChatScreen() {
 
   const handleDeleteMessage = useCallback(
     (messageId: string) => {
+      const active = foreground.current;
+      if (active?.assistantId === messageId) finishForeground(active, true);
       deleteMessage(messageId);
       if (Platform.OS !== "web") {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
     },
-    [deleteMessage],
+    [deleteMessage, finishForeground],
   );
 
   const handleRegenerateMessage = useCallback(
@@ -1032,6 +1049,7 @@ export default function ChatScreen() {
         state.settings,
         history,
         lastUserMsg.content,
+        requestChat.messages.slice(start),
       );
     },
     [deleteMessagesFromIndex, runForeground],
