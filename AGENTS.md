@@ -84,6 +84,8 @@
 - If you add tests, document how to run them in this file and update scripts accordingly.
 - Be proactive: when checks or validations are feasible, run them instead of asking the user to do so.
 
+- `npm test -- --runInBand release-workflow` verifies one release and APK trigger path, rerun guards and branch cleanup. Included in `check:required`.
+
 ## Commit & Pull Request Guidelines
 
 - Commit messages must follow Conventional Commits (e.g., `feat: add mcp checks`, `chore(ci): update workflows`).
