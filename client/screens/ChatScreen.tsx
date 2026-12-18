@@ -66,6 +66,14 @@ import {
 } from "@/lib/agent/model-registry";
 import { getProviderConfig, providerRequiresApiKey } from "@/lib/providers";
 
+function canRegenerate(messages: Message[], index: number) {
+  return (
+    messages[index]?.role === "assistant" &&
+    !messages[index].questionDeleted &&
+    messages[index - 1]?.role === "user"
+  );
+}
+
 function MessageBubble({
   message,
   isUser,
@@ -811,18 +819,19 @@ export default function ChatScreen() {
   );
 
   const handleRegenerateMessage = useCallback(
-    (messageIndex: number) => {
+    (answerId: string) => {
       const state = useChatStore.getState();
       if (state.isStreaming) return;
       const requestChat = state.getCurrentChat();
       if (!requestChat) return;
 
-      // Reuse the original persisted user message and its ID for regeneration.
+      // A menu can outlive a deletion. Recheck the pair before truncating.
+      const messageIndex = requestChat.messages.findIndex(
+        (m) => m.id === answerId,
+      );
+      if (!canRegenerate(requestChat.messages, messageIndex)) return;
       const history = requestChat.messages.slice(0, messageIndex);
-      const lastUserMsg = [...history]
-        .reverse()
-        .find((message) => message.role === "user");
-      if (!lastUserMsg) return;
+      const lastUserMsg = history[messageIndex - 1];
 
       deleteMessagesFromIndex(messageIndex);
       void runForeground(
@@ -1022,8 +1031,8 @@ export default function ChatScreen() {
                 isUser={item.role === "user"}
                 onDelete={() => handleDeleteMessage(item.id)}
                 onRegenerate={
-                  item.role === "assistant"
-                    ? () => handleRegenerateMessage(index)
+                  canRegenerate(messages, index)
+                    ? () => handleRegenerateMessage(item.id)
                     : undefined
                 }
               />
