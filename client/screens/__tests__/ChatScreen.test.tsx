@@ -125,6 +125,47 @@ async function ask(text: string) {
 
 const messages = () => useChatStore.getState().getCurrentChat()!.messages;
 
+it("skips queue notices in foreground and restores earlier replies at replay time", async () => {
+  await ask("first");
+  await act(async () => {
+    runs[0].options.onQueued?.("queued");
+    runs[0].complete();
+  });
+  await ask("follow-up");
+  const pending = runs[1];
+  await act(async () => {
+    pending.options.onQueued?.("queued2");
+    pending.complete();
+    const state = useChatStore.getState();
+    state.updateAssistantMessage("one", messages()[1].id, {
+      content: "first answer",
+    });
+    useChatStore.getState().addMessage({ role: "user", content: "later" });
+  });
+  const replay = queue.mock.calls.at(-1)![0].prepareReplay!({
+    messages: pending.messages,
+    assistantId: pending.options.assistantId,
+    endpoint: initial.settings.endpoint,
+    mcpEnabled: false,
+    mcpServers: [],
+  });
+  expect(replay?.map((m) => m.content)).toEqual([
+    "first",
+    "first answer",
+    "follow-up",
+  ]);
+});
+
+it("never sends a pending queue notice as an assistant reply", async () => {
+  await ask("first");
+  await act(async () => {
+    runs[0].options.onQueued?.("queue-1");
+    runs[0].complete();
+  });
+  await ask("second");
+  expect(runs[1].messages.map((m) => m.content)).toEqual(["first", "second"]);
+});
+
 it("keeps text and attachments with their original chat, even across a delayed picker", async () => {
   const input = () => screen.root.findByType(TextInput).props;
   let finishPick!: (value: MessageAttachment) => void;
