@@ -34,6 +34,7 @@ import {
   validateMemoryScope,
 } from "@/lib/agent/memory";
 import {
+  type QueuedChatPayload,
   enqueueChatRequest,
   cancelQueuedChatRequest,
   flushQueuedChatRequests,
@@ -77,6 +78,7 @@ export async function sendChatMessage(
     fallbackEndpoint?: EndpointConfig;
     onExecutionEvent?: ExecutionSubscriber;
     queueOnFailure?: boolean;
+    assistantId?: string;
     chatId?: string | null;
     onQueued?: (id: string) => void;
     systemPrompt?: string;
@@ -187,6 +189,7 @@ export async function sendChatMessage(
     ) {
       const payload = {
         chatId: options.chatId,
+        assistantId: options.assistantId,
         messages,
         endpoint,
         mcpServers,
@@ -227,6 +230,8 @@ export async function flushQueuedChatMessages(options: {
   chatId?: string | null;
   canStart?: () => boolean;
   onChunk: (content: string) => void;
+  /** Called under the queue gate before dispatch. Null consumes a withdrawn request. */
+  prepareReplay?: (payload: QueuedChatPayload) => Message[] | null;
   onItemStart?: () => void;
   onItemFinish?: () => void;
   onItemError?: (error: any) => void;
@@ -258,10 +263,14 @@ export async function flushQueuedChatMessages(options: {
     shouldRetry: (error) => !(error instanceof UnsafeChatReplayError),
     handler: async (payload) => {
       let toolExecutionAttempted = false;
+      const history = options.prepareReplay
+        ? options.prepareReplay(payload)
+        : payload.messages;
+      if (!history) return;
       options.onItemStart?.();
       try {
         await runAgentChat(
-          payload.messages,
+          history,
           payload.endpoint,
           options.onChunk,
           payload.mcpServers,
