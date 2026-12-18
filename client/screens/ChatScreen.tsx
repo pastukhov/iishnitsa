@@ -294,6 +294,8 @@ function notifyMemoryWriteFailure() {
   });
 }
 
+const queuedNotice = "Queued. Will retry when you're back online.";
+
 type ForegroundRun = {
   chatId: string;
   accountId: string;
@@ -546,10 +548,44 @@ export default function ChatScreen() {
           ? { accountId: requestAccountId, chatId: requestChatId }
           : undefined,
         onChunk: updateQueuedMessage,
+        prepareReplay: (payload) => {
+          // Re-read after the queue lock: the user may have deleted the
+          // question or regenerated the reply since the request was saved.
+          const state = useChatStore.getState();
+          const live = state.getCurrentChat()?.messages ?? [];
+          const question = payload.messages.at(-1);
+          const index = live.findIndex(
+            (m) => m.id === question?.id && m.role === "user",
+          );
+          const reply = payload.assistantId
+            ? live.find(
+                (m) => m.id === payload.assistantId && m.role === "assistant",
+              )
+            : undefined;
+          if (index < 0 || (payload.assistantId && !reply)) {
+            if (reply) state.deleteMessage(reply.id);
+            return null;
+          }
+
+          // Older persisted requests don't carry an assistant ID.
+          const next = live[index + 1];
+          assistantId =
+            reply?.id ??
+            (next?.role === "assistant" && next.content === queuedNotice
+              ? next.id
+              : undefined);
+          const retained = new Set(live.map((m) => m.id));
+          return payload.messages.filter(
+            (m) =>
+              retained.has(m.id) &&
+              !(m.role === "assistant" && m.content === queuedNotice),
+          );
+        },
         onItemStart: () => {
           if (!canStart()) return;
           setIsStreaming(true);
-          assistantId = addMessage({ role: "assistant", content: "" });
+          if (assistantId) updateQueuedMessage("");
+          else assistantId = addMessage({ role: "assistant", content: "" });
         },
         onItemFinish: () => {
           if (!assistantId) return;
@@ -693,6 +729,7 @@ export default function ChatScreen() {
           {
             signal: run.controller?.signal,
             queueOnFailure: true,
+            assistantId,
             chatId: run.chatId,
             onExecutionEvent: (event) => {
               if (
@@ -710,7 +747,7 @@ export default function ChatScreen() {
               ? { accountId: run.accountId, chatId: run.chatId }
               : undefined,
             onQueued: () => {
-              updateMessage("Queued. Will retry when you're back online.");
+              updateMessage(queuedNotice);
             },
             onDecision: (decision) => {
               if (isCurrent()) setLastDecision(decision);
