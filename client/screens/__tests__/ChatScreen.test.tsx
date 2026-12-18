@@ -681,3 +681,107 @@ it("preserves partial output as stopped on a network failure", async () => {
   });
   expect(useChatStore.getState().isStreaming).toBe(false);
 });
+
+it("excludes local diagnostics but keeps genuine answers with error-like text", async () => {
+  await ask("First");
+  await act(async () => runs[0].fail(new Error("offline")));
+  expect(messages()[1].content).toBe("Error: offline");
+  await ask("Retry");
+  await act(async () => {
+    runs[1].chunk("Error: offline");
+    runs[1].complete();
+  });
+  await ask("Next");
+  expect(runs[2].messages.map((m) => m.content)).toEqual([
+    "First",
+    "Retry",
+    "Error: offline",
+    "Next",
+  ]);
+});
+
+it("does not pass a missing-key diagnostic to the model after reconfiguration", async () => {
+  const state = useChatStore.getState();
+  await act(async () =>
+    state.updateEndpoint({ providerId: "openai", apiKey: "" }),
+  );
+  await ask("One");
+  expect(messages()[1].content).toContain("API key");
+  await act(async () => state.updateEndpoint({ apiKey: "fixture" }));
+  await ask("Two");
+  expect(runs[0].messages.map((m) => m.content)).toEqual(["One", "Two"]);
+});
+
+it("aborts generation when deleting its partial response and ignores late chunks", async () => {
+  await ask("Question");
+  await act(async () => runs[0].chunk("partial"));
+  await act(async () =>
+    screen.root
+      .findByType(FlatList)
+      .props.renderItem({ item: messages()[1], index: 1 })
+      .props.onDelete(),
+  );
+  expect(runs[0].options.signal?.aborted).toBe(true);
+  expect(screen.root.findByType(TextInput).props.editable).toBe(true);
+  await ask("Another question");
+  await act(async () => {
+    runs[0].chunk("late");
+    runs[0].complete();
+  });
+  expect(messages().map((m) => m.content)).toEqual([
+    "Question",
+    "Another question",
+    "",
+  ]);
+  expect(useChatStore.getState().isStreaming).toBe(true);
+});
+
+it.each([false, true])(
+  "restores the original branch if regeneration fails (partial=%s)",
+  async (partial) => {
+    const state = useChatStore.getState();
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    await act(async () => {
+      state.addMessage({ role: "user", content: "one" });
+      state.addMessage({ role: "assistant", content: "old" });
+      state.addMessage({ role: "user", content: "two" });
+      state.addMessage({ role: "assistant", content: "later" });
+    });
+    const before = messages();
+    await act(async () =>
+      screen.root
+        .findByType(FlatList)
+        .props.renderItem({ item: before[1], index: 1 })
+        .props.onRegenerate(),
+    );
+    await act(async () => {
+      if (partial) runs[0].chunk("incomplete");
+      runs[0].fail(new Error("Network request failed"));
+    });
+    expect(messages()).toEqual(before);
+    expect(runs[0].options.queueOnFailure).toBe(false);
+    expect(alert).toHaveBeenCalledWith(
+      expect.stringContaining("Network request failed"),
+    );
+    const persisted = jest.mocked(AsyncStorage.setItem).mock.calls.at(-1)![1];
+    expect(JSON.parse(persisted)[0].messages).toEqual(before);
+  },
+);
+
+it("restores only a still-live replacement without reviving a deleted question", async () => {
+  const state = useChatStore.getState();
+  await act(async () => {
+    state.addMessage({ role: "user", content: "one" });
+    state.addMessage({ role: "assistant", content: "before" });
+  });
+  const original = messages().slice(1);
+  await act(async () => {
+    state.deleteMessagesFromIndex(1);
+    const id = state.addMessage({ role: "assistant", content: "replacement" });
+    state.deleteMessage(messages()[0].id);
+    state.restoreRegeneration("one", id, original);
+    state.restoreRegeneration("one", id, original);
+  });
+  expect(messages()).toEqual([{ ...original[0], questionDeleted: true }]);
+  expect(original[0].questionDeleted).toBeUndefined();
+});

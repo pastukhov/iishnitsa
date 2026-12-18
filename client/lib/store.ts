@@ -23,6 +23,8 @@ export interface Message {
   timestamp: string;
   attachments?: MessageAttachment[];
   questionDeleted?: boolean;
+  /** Local error shown in history, never supplied as model output. */
+  diagnostic?: boolean;
   responseStatus?: "stopped" | "stopped-after-mcp-dispatch";
 }
 
@@ -121,8 +123,13 @@ interface ChatStore {
     chatId: string,
     messageId: string,
     update: Partial<
-      Pick<Message, "content" | "attachments" | "responseStatus">
+      Pick<Message, "content" | "attachments" | "responseStatus" | "diagnostic">
     >,
+  ) => void;
+  restoreRegeneration: (
+    chatId: string,
+    assistantId: string,
+    original: Message[],
   ) => void;
   updateLastAssistantMessage: (
     content: string,
@@ -554,6 +561,25 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             }
           : entry,
       );
+      AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chats));
+      return { chats };
+    });
+  },
+
+  restoreRegeneration: (chatId, assistantId, original) => {
+    set((state) => {
+      const chats = state.chats.map((chat) => {
+        if (chat.id !== chatId) return chat;
+        const messages = chat.messages.slice();
+        const index = messages.findIndex((entry) => entry.id === assistantId);
+        if (index < 0) return chat;
+        // Restore only the replaced branch, preserving edits to the prefix.
+        const restored = messages[index].questionDeleted
+          ? [{ ...original[0], questionDeleted: true }, ...original.slice(1)]
+          : original;
+        messages.splice(index, 1, ...restored);
+        return { ...chat, messages };
+      });
       AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chats));
       return { chats };
     });
