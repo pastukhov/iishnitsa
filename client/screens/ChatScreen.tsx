@@ -30,6 +30,7 @@ import * as Linking from "expo-linking";
 import Markdown from "react-native-markdown-display";
 import NetInfo from "@react-native-community/netinfo";
 
+import { getQueuedChatRequests } from "@/lib/offline-queue";
 import { useTheme } from "@/hooks/useTheme";
 import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
@@ -517,7 +518,7 @@ export default function ChatScreen() {
     settings.endpoint.model,
     settings.endpoint.providerId,
   ]);
-  const memorySummaryEnabled = currentChat?.memorySummaryEnabled ?? true;
+  const [foregroundBusy, setForegroundBusy] = useState(false);
 
   useEffect(() => {
     setLastDecision(null);
@@ -553,7 +554,10 @@ export default function ChatScreen() {
           });
         }
       }
-      if (mounted.current) setStoppableRun(null);
+      if (mounted.current) {
+        setStoppableRun(null);
+        setForegroundBusy(false);
+      }
       setIsStreaming(false);
     },
     [setIsStreaming, updateAssistantMessage],
@@ -576,25 +580,36 @@ export default function ChatScreen() {
   }, [finishForeground]);
 
   useEffect(() => {
-    const flushQueued = async () => {
-      if (!currentChat?.id || isStreaming || !isOnline) return;
-      const requestChatId = currentChat.id;
+    if (!currentChat?.id || foregroundBusy || !isOnline) return;
+    const flushQueued = async (requestChatId: string) => {
+      const target = () =>
+        useChatStore.getState().chats.find((chat) => chat.id === requestChatId);
       const requestAccountId = settings.memoryAccountId.trim();
       const isCurrentRequest = () =>
         mounted.current && matchesScope(requestChatId, requestAccountId);
       let assistantId: string | undefined;
       let validAccount = true;
       let unsubscribe: (() => void) | undefined;
-      const canStart = () =>
+      const isLive = () =>
         validAccount &&
-        isCurrentRequest() &&
-        !useChatStore.getState().isStreaming;
-      const updateQueuedMessage = (content: string) => {
+        mounted.current &&
+        useChatStore.getState().settings.memoryAccountId.trim() ===
+          requestAccountId &&
+        Boolean(target());
+      const canStart = () => isLive() && !useChatStore.getState().isStreaming;
+      const updateQueuedMessage = (content: string, diagnostic = false) => {
         if (assistantId && validAccount) {
-          updateAssistantMessage(requestChatId, assistantId, { content });
+          updateAssistantMessage(requestChatId, assistantId, {
+            content,
+            diagnostic,
+          });
         }
       };
-      await flushQueuedChatMessages({
+      return flushQueuedChatMessages({
+        getMCPSettings: () => {
+          if (!isLive()) throw new Error("Queued chat is no longer available");
+          return useChatStore.getState().settings;
+        },
         chatId: requestChatId,
         canStart,
         onMemoryError: () => {
@@ -615,7 +630,7 @@ export default function ChatScreen() {
           // Re-read after the queue lock: the user may have deleted the
           // question or regenerated the reply since the request was saved.
           const state = useChatStore.getState();
-          const live = state.getCurrentChat()?.messages ?? [];
+          const live = target()!.messages;
           const question = payload.messages.at(-1);
           const index = live.findIndex(
             (m) => m.id === question?.id && m.role === "user",
@@ -626,7 +641,7 @@ export default function ChatScreen() {
               )
             : undefined;
           if (index < 0 || (payload.assistantId && !reply)) {
-            if (reply) state.deleteMessage(reply.id);
+            if (reply) state.deleteMessage(reply.id, requestChatId);
             return null;
           }
 
@@ -659,9 +674,13 @@ export default function ChatScreen() {
               );
             }
           });
-          setIsStreaming(true);
+          if (isCurrentRequest()) setIsStreaming(true);
           if (assistantId) updateQueuedMessage("");
-          else assistantId = addMessage({ role: "assistant", content: "" });
+          else
+            assistantId = addMessage(
+              { role: "assistant", content: "" },
+              requestChatId,
+            );
         },
         onItemFinish: () => {
           unsubscribe?.();
@@ -675,16 +694,26 @@ export default function ChatScreen() {
             setIsStreaming(false);
           }
         },
-        onItemError: (error: any) => {
+        onItemError: (error, partial, toolAttempted) => {
+          if (partial && assistantId && validAccount) {
+            updateAssistantMessage(requestChatId, assistantId, {
+              responseStatus: toolAttempted
+                ? "stopped-after-mcp-dispatch"
+                : "stopped",
+            });
+            return;
+          }
           updateQueuedMessage(
             `Error: ${error?.message || "Failed to get response from AI"}`,
+            true,
           );
         },
         memorySettings: {
           enabled: settings.memoryEnabled,
           autoSave: settings.memoryAutoSave,
           autoSummary:
-            settings.memoryAutoSummary && Boolean(memorySummaryEnabled),
+            settings.memoryAutoSummary &&
+            (target()?.memorySummaryEnabled ?? true),
           limit: settings.memoryLimit,
           minImportance: settings.memoryMinImportance,
           summaryTtlMs: settings.memorySummaryTtlDays * 24 * 60 * 60 * 1000,
@@ -692,10 +721,18 @@ export default function ChatScreen() {
       });
     };
 
-    void flushQueued();
+    const drain = async () => {
+      const result = await flushQueued(currentChat.id);
+      if (!result.remaining) return;
+      const queued = await getQueuedChatRequests();
+      const ids = new Set(queued.map((entry) => entry.payload.chatId));
+      for (const id of ids)
+        if (id && id !== currentChat.id) await flushQueued(id);
+    };
+    void drain();
   }, [
     currentChat?.id,
-    isStreaming,
+    foregroundBusy,
     isOnline,
     addMessage,
     updateAssistantMessage,
@@ -707,7 +744,6 @@ export default function ChatScreen() {
     settings.memoryLimit,
     settings.memoryMinImportance,
     settings.memorySummaryTtlDays,
-    memorySummaryEnabled,
   ]);
 
   const promptSelectorVisible =
@@ -741,6 +777,7 @@ export default function ChatScreen() {
         mcpDispatched: false,
       };
       foreground.current = run;
+      setForegroundBusy(true);
       setIsStreaming(true);
       if (run.controller) setStoppableRun(run);
 

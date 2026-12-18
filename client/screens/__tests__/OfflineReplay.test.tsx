@@ -122,3 +122,125 @@ it("discards a superseded request when its assistant placeholder is removed", as
   expect(agent).toHaveBeenCalledTimes(1);
   expect(await getQueuedChatRequests()).toEqual([]);
 });
+
+it("replays inactive threads on reconnect without writing into the current one", async () => {
+  await act(async () => state().updateSettings({ memoryAccountId: "owner" }));
+  const id = state().currentChatId!;
+  await enqueue("first");
+  await act(async () => state().createNewChat());
+  await online(true);
+  expect(await getQueuedChatRequests()).toHaveLength(0);
+  expect(agent.mock.calls.at(-1)![5]?.memoryScope).toEqual({
+    accountId: "owner",
+    chatId: id,
+  });
+  expect(messages()).toEqual([]);
+  expect(state().chats.find((c) => c.id === id)!.messages[1].content).toBe(
+    "done",
+  );
+});
+
+it("does not deliver another account's background queue", async () => {
+  await act(async () => state().updateSettings({ memoryAccountId: "first" }));
+  await enqueue("secret");
+  await act(async () => {
+    state().createNewChat();
+    state().updateSettings({ memoryAccountId: "second" });
+  });
+  await online(true);
+  expect(agent).toHaveBeenCalledTimes(1);
+  expect(await getQueuedChatRequests()).toHaveLength(1);
+});
+
+it("holds later turns behind a transient replay failure until the next reconnect", async () => {
+  await enqueue("first");
+  await enqueue("second");
+  agent.mockRejectedValueOnce(new Error("Network request failed"));
+  await online(true);
+  expect(agent).toHaveBeenCalledTimes(3);
+  expect(await getQueuedChatRequests()).toHaveLength(2);
+  await online(false);
+  await online(true);
+  expect(agent.mock.calls.at(-1)![0].map((m) => m.content)).toEqual([
+    "first",
+    "done",
+    "second",
+  ]);
+  expect(await getQueuedChatRequests()).toHaveLength(0);
+});
+
+it("preserves partial retries and never resends once output has begun", async () => {
+  await enqueue("first");
+  agent.mockImplementationOnce(async (_messages, _endpoint, chunk) => {
+    chunk("partial");
+    throw new Error("Network request failed");
+  });
+  await online(true);
+  expect(messages()[1]).toMatchObject({
+    content: "partial",
+    responseStatus: "stopped",
+  });
+  expect(await getQueuedChatRequests()).toHaveLength(0);
+  await online(false);
+  await online(true);
+  expect(agent).toHaveBeenCalledTimes(2);
+});
+
+it.each(["off", "removed", "changed", "disabled", "added", "unchanged"])(
+  "limits replay to live MCP permissions (%s)",
+  async (mode) => {
+    const original = state().settings.mcpServers[0];
+    await enqueue("first");
+    await act(async () => {
+      if (mode === "off") state().updateSettings({ mcpEnabled: false });
+      if (mode === "removed") state().removeMCPServer(original.id);
+      if (mode === "changed")
+        state().updateMCPServer(original.id, { token: "new" });
+      if (mode === "disabled") state().toggleMCPServer(original.id);
+      if (mode === "added")
+        state().addMCPServer({
+          name: "new",
+          url: "https://example.invalid",
+          enabled: true,
+        });
+    });
+    await online(true);
+    const allowed = mode === "added" || mode === "unchanged";
+    expect(agent.mock.calls[1][3]).toEqual(allowed ? [original] : []);
+    expect(agent.mock.calls[1][4]).toBe(allowed);
+  },
+);
+
+it("keeps image output and warns about dispatched tools if replay stops", async () => {
+  await enqueue("image");
+  const image = {
+    id: "img",
+    type: "image",
+    uri: "file:///a.png",
+    mimeType: "image/png",
+  } as const;
+  agent.mockImplementationOnce(
+    async (_messages, _endpoint, chunk, _servers, _enabled, options) => {
+      chunk("");
+      options!.onToolExecutionAttempt!();
+      options!.onAttachment!(image);
+      throw new Error("Network request failed");
+    },
+  );
+  await online(true);
+  expect(messages()[1]).toMatchObject({
+    attachments: [image],
+    responseStatus: "stopped-after-mcp-dispatch",
+  });
+  expect(await getQueuedChatRequests()).toHaveLength(0);
+});
+
+it("continues other threads even if the current thread is blocked", async () => {
+  await enqueue("inactive");
+  await act(async () => state().createNewChat());
+  await enqueue("active");
+  agent.mockRejectedValueOnce(new Error("Network request failed"));
+  await online(true);
+  expect(agent.mock.calls.at(-1)![0][0].content).toBe("inactive");
+  expect(await getQueuedChatRequests()).toHaveLength(1);
+});

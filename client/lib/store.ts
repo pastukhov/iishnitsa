@@ -119,6 +119,7 @@ interface ChatStore {
     message: Omit<Message, "id" | "timestamp" | "attachments"> & {
       attachments?: MessageAttachment[];
     },
+    chatId?: string,
   ) => string;
   updateAssistantMessage: (
     chatId: string,
@@ -159,7 +160,7 @@ interface ChatStore {
   clearCurrentChat: () => void;
   restoreChat: (chat: Chat) => void;
   restoreMCPServer: (server: MCPServer) => void;
-  deleteMessage: (messageId: string) => void;
+  deleteMessage: (messageId: string, chatId?: string) => void;
   deleteMessagesFromIndex: (index: number) => void;
   toggleFavoritePrompt: (promptId: string) => void;
   addRecentPrompt: (promptId: string) => void;
@@ -543,7 +544,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     });
   },
 
-  addMessage: (message) => {
+  addMessage: (message, chatId) => {
     const newMessage: Message = {
       ...message,
       id: generateId(),
@@ -552,7 +553,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
     set((state) => {
       const updatedChats = state.chats.map((chat) => {
-        if (chat.id === state.currentChatId) {
+        if (chat.id === (chatId ?? state.currentChatId)) {
           const updatedMessages = [...chat.messages, newMessage];
           const title =
             message.role === "user" &&
@@ -937,10 +938,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     });
   },
 
-  deleteMessage: (messageId: string) => {
+  deleteMessage: (messageId, chatId) => {
     set((state) => {
       const updatedChats = state.chats.map((chat) => {
-        if (chat.id === state.currentChatId) {
+        if (chat.id === (chatId ?? state.currentChatId)) {
           const index = chat.messages.findIndex((m) => m.id === messageId);
           if (index < 0) return chat;
           const messages = chat.messages.slice();
