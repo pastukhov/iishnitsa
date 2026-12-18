@@ -7,6 +7,7 @@ import {
 import { Message, EndpointConfig, MCPServer } from "../store";
 import * as mcpClient from "../mcp-client";
 import * as providers from "../providers";
+import { LLMResponseError } from "../agent/openai-driver";
 import * as agentCore from "../agent/core";
 import * as offlineQueue from "../offline-queue";
 
@@ -125,6 +126,96 @@ describe("api", () => {
         }),
       ).rejects.toThrow("Network request failed");
       expect(offlineQueue.enqueueChatRequest).not.toHaveBeenCalled();
+    });
+
+    it("queues network timeouts before the first chunk", async () => {
+      jest
+        .mocked(agentCore.runAgentChat)
+        .mockRejectedValueOnce(new Error("Network timeout"));
+      (offlineQueue.enqueueChatRequest as jest.Mock).mockResolvedValueOnce({
+        id: "timeout",
+      });
+      await sendChatMessage(mockMessages, mockEndpoint, jest.fn(), [], false, {
+        queueOnFailure: true,
+      });
+      expect(offlineQueue.enqueueChatRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it("queues offline custom discovery and resolves a chat model on replay", async () => {
+      const auto: EndpointConfig = {
+        ...mockEndpoint,
+        providerId: "custom",
+        model: "",
+      };
+      jest
+        .mocked(providers.fetchProviderModels)
+        .mockResolvedValueOnce({
+          models: [],
+          error: "Failed to load models: Network request failed",
+        })
+        .mockResolvedValueOnce({ models: ["gpt-image-1", "fixture"] });
+      (offlineQueue.enqueueChatRequest as jest.Mock).mockResolvedValueOnce({
+        id: "auto",
+      });
+      await sendChatMessage(mockMessages, auto, jest.fn(), [], false, {
+        queueOnFailure: true,
+      });
+      expect(agentCore.runAgentChat).not.toHaveBeenCalled();
+      const [payload] = jest.mocked(offlineQueue.enqueueChatRequest).mock
+        .calls[0];
+      expect(payload.endpoint.model).toBe("");
+      jest
+        .mocked(offlineQueue.flushQueuedChatRequests)
+        .mockImplementationOnce(async ({ handler }) => {
+          await handler(payload);
+          return { processed: 1, failed: 0, remaining: 0 };
+        });
+      await flushQueuedChatMessages({ onChunk: jest.fn() });
+      expect(jest.mocked(agentCore.runAgentChat).mock.calls[0][1].model).toBe(
+        "fixture",
+      );
+    });
+
+    it("reports the detected model and refuses image-only catalogs without retrying", async () => {
+      const endpoint: EndpointConfig = {
+        ...mockEndpoint,
+        providerId: "custom",
+        model: "",
+      };
+      jest
+        .mocked(providers.fetchProviderModels)
+        .mockResolvedValueOnce({ models: ["gpt-image-1"] })
+        .mockResolvedValueOnce({ models: [] })
+        .mockResolvedValueOnce({ models: ["chat"] });
+      const onModelDetected = jest.fn();
+      const send = () =>
+        sendChatMessage(mockMessages, endpoint, jest.fn(), [], false, {
+          queueOnFailure: true,
+          onModelDetected,
+        });
+      await expect(send()).rejects.toThrow("No compatible chat models");
+      await expect(send()).rejects.toThrow("No compatible chat models");
+      expect(offlineQueue.enqueueChatRequest).not.toHaveBeenCalled();
+      await send();
+      expect(onModelDetected).toHaveBeenCalledWith("chat");
+    });
+
+    it("keeps the primary model when discovery runs on a fallback", async () => {
+      jest
+        .mocked(agentCore.runAgentChat)
+        .mockRejectedValueOnce(new LLMResponseError("busy", 503));
+      jest
+        .mocked(providers.fetchProviderModels)
+        .mockResolvedValueOnce({ models: ["backup"] });
+      const onModelDetected = jest.fn();
+      await sendChatMessage(mockMessages, mockEndpoint, jest.fn(), [], false, {
+        fallbackEndpoint: { ...mockEndpoint, providerId: "custom", model: "" },
+        onModelDetected,
+      });
+      expect(jest.mocked(agentCore.runAgentChat).mock.calls[1][1].model).toBe(
+        "backup",
+      );
+      expect(onModelDetected).not.toHaveBeenCalled();
     });
 
     it("queues on network failure when enabled", async () => {

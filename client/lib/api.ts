@@ -19,6 +19,7 @@ import {
   MessageAttachment,
 } from "@/lib/store";
 import { getToolsFromServers } from "@/lib/mcp-client";
+import { isImageGenerationModel } from "@/lib/model-routing";
 import { fetchProviderModels } from "@/lib/providers";
 import { runAgentChat } from "@/lib/agent/core";
 import { LLMResponseError } from "@/lib/agent/openai-driver";
@@ -42,6 +43,7 @@ import {
 
 const NETWORK_ERROR_HINTS = [
   "Network request failed",
+  "Network timeout",
   "Failed to fetch",
   "NetworkError",
   "Request failed",
@@ -50,6 +52,24 @@ const NETWORK_ERROR_HINTS = [
 function isNetworkError(error: any): boolean {
   const message = error?.message || "";
   return NETWORK_ERROR_HINTS.some((hint) => message.includes(hint));
+}
+
+function isAutoEndpoint(endpoint: EndpointConfig) {
+  return endpoint.providerId === "custom" && !endpoint.model;
+}
+
+async function discoverEndpoint(
+  endpoint: EndpointConfig,
+): Promise<EndpointConfig> {
+  const result = await testConnection(endpoint);
+  if (!result.success) throw new Error(result.message);
+  const model = result.models?.find((id) => !isImageGenerationModel(id));
+  if (!model) {
+    throw new Error(
+      "No compatible chat models were returned. Select a model in Settings.",
+    );
+  }
+  return { ...endpoint, model };
 }
 
 class UnsafeChatReplayError extends Error {
@@ -86,6 +106,7 @@ export async function sendChatMessage(
     memorySettings?: MemorySettings;
     memoryScope?: MemoryScope;
     onMemoryError?: (code: "memory_write_failed") => void;
+    onModelDetected?: (model: string) => void;
     onDecision?: (decision: { providerId: string; model: string }) => void;
     onAttachment?: (attachment: MessageAttachment) => void;
   },
@@ -111,9 +132,17 @@ export async function sendChatMessage(
     throwIfCancelled(options?.signal);
     const attempt = trace.attempt();
     try {
+      // Resolve Auto inside the queue boundary, so offline discovery is retried
+      // with the original endpoint instead of losing the question.
+      let resolved = selected;
+      if (isAutoEndpoint(selected)) {
+        resolved = await discoverEndpoint(selected);
+        throwIfCancelled(options?.signal);
+        if (selected === endpoint) options?.onModelDetected?.(resolved.model);
+      }
       await runAgentChat(
         messages,
-        selected,
+        resolved,
         options?.fallbackEndpoint || options?.queueOnFailure
           ? (chunk) => {
               if (chunk) outputStarted = true;
@@ -292,9 +321,12 @@ export async function flushQueuedChatMessages(options: {
       if (!history) return;
       options.onItemStart?.();
       try {
+        const replayEndpoint = isAutoEndpoint(payload.endpoint)
+          ? await discoverEndpoint(payload.endpoint)
+          : payload.endpoint;
         await runAgentChat(
           history,
-          payload.endpoint,
+          replayEndpoint,
           options.onChunk,
           payload.mcpServers,
           payload.mcpEnabled,

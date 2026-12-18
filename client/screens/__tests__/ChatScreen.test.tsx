@@ -168,6 +168,50 @@ it("never sends a pending queue notice as an assistant reply", async () => {
   expect(runs[1].messages.map((m) => m.content)).toEqual(["first", "second"]);
 });
 
+it("keeps the image draft and warns when the new provider cannot accept images", async () => {
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  await act(async () =>
+    useChatStore
+      .getState()
+      .updateEndpoint({ providerId: "openai", apiKey: "fake" }),
+  );
+  jest.mocked(pickImageFromLibrary).mockResolvedValueOnce({
+    id: "img",
+    type: "image",
+    uri: "file:///img",
+    mimeType: "image/png",
+  });
+  jest
+    .spyOn(ActionSheetIOS, "showActionSheetWithOptions")
+    .mockImplementation((_, choose) => choose(1));
+  await press("Attach image");
+  await act(async () =>
+    useChatStore
+      .getState()
+      .updateEndpoint({ providerId: "deepseek", model: "deepseek-chat" }),
+  );
+  await ask("identify");
+  expect(alert).toHaveBeenCalledWith(expect.stringMatching(/image/i));
+  expect(messages()).toEqual([]);
+  expect(runs).toHaveLength(0);
+  expect(button("Remove image")).toBeDefined();
+  expect(screen.root.findByType(TextInput).props.value).toBe("identify");
+  await act(async () =>
+    useChatStore
+      .getState()
+      .updateEndpoint({ providerId: "openai", model: "gpt-4o" }),
+  );
+  await press("Send message");
+  expect(runs[0].messages[0].attachments?.[0].id).toBe("img");
+});
+
+it("passes custom auto discovery to the queue-aware chat transport", async () => {
+  await act(async () => useChatStore.getState().updateEndpoint({ model: "" }));
+  await ask("offline");
+  expect(runs).toHaveLength(1);
+  expect(runs[0].options.queueOnFailure).toBe(true);
+});
+
 it("keeps text and attachments with their original chat, even across a delayed picker", async () => {
   const input = () => screen.root.findByType(TextInput).props;
   let finishPick!: (value: MessageAttachment) => void;
