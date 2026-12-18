@@ -590,10 +590,14 @@ export default function ChatScreen() {
       const isCurrentRequest = () =>
         mounted.current && matchesScope(requestChatId, requestAccountId);
       let assistantId: string | undefined;
+      let validAccount = true;
+      let unsubscribe: (() => void) | undefined;
       const canStart = () =>
-        isCurrentRequest() && !useChatStore.getState().isStreaming;
+        validAccount &&
+        isCurrentRequest() &&
+        !useChatStore.getState().isStreaming;
       const updateQueuedMessage = (content: string) => {
-        if (assistantId && isCurrentRequest()) {
+        if (assistantId && validAccount) {
           updateAssistantMessage(requestChatId, assistantId, { content });
         }
       };
@@ -607,6 +611,13 @@ export default function ChatScreen() {
           ? { accountId: requestAccountId, chatId: requestChatId }
           : undefined,
         onChunk: updateQueuedMessage,
+        onAttachment: (attachment) => {
+          if (assistantId && validAccount) {
+            updateAssistantMessage(requestChatId, assistantId, {
+              attachments: [attachment],
+            });
+          }
+        },
         prepareReplay: (payload) => {
           // Re-read after the queue lock: the user may have deleted the
           // question or regenerated the reply since the request was saved.
@@ -642,14 +653,37 @@ export default function ChatScreen() {
         },
         onItemStart: () => {
           if (!canStart()) return;
+          // Queue dispatch is serialized. Keep writing to the original reply
+          // after navigation, but only lock its own composer. Account changes
+          // invalidate the dispatch even if the user later switches back.
+          unsubscribe = useChatStore.subscribe((state, previous) => {
+            if (!validAccount) return;
+            if (state.settings.memoryAccountId.trim() !== requestAccountId) {
+              validAccount = false;
+            } else if (state.currentChatId === previous.currentChatId) {
+              return;
+            }
+            if (!foreground.current) {
+              setIsStreaming(
+                validAccount && state.currentChatId === requestChatId,
+              );
+            }
+          });
           setIsStreaming(true);
           if (assistantId) updateQueuedMessage("");
           else assistantId = addMessage({ role: "assistant", content: "" });
         },
         onItemFinish: () => {
-          if (!assistantId) return;
+          unsubscribe?.();
+          unsubscribe = undefined;
           assistantId = undefined;
-          setIsStreaming(false);
+          if (
+            validAccount &&
+            matchesScope(requestChatId, requestAccountId) &&
+            !foreground.current
+          ) {
+            setIsStreaming(false);
+          }
         },
         onItemError: (error: any) => {
           updateQueuedMessage(
