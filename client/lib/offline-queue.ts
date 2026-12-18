@@ -123,6 +123,28 @@ export async function cancelQueuedChatRequest(id: string): Promise<void> {
   });
 }
 
+/** Recheck membership under the same gate as enqueue, dispatch and retry. */
+export async function pruneDeletedChatRequests(
+  accountId: string,
+  isDeleted: (chatId: string) => boolean,
+): Promise<void> {
+  try {
+    await withQueueStorage(async () => {
+      const current = await loadQueue();
+      const retained = current.filter(
+        ({ payload }) =>
+          !payload.chatId ||
+          (payload.memoryScope?.accountId ?? "") !== accountId ||
+          !isDeleted(payload.chatId),
+      );
+      if (retained.length !== current.length) await persistQueue(retained);
+    });
+  } catch {
+    // Deletion has already succeeded. Hydration retries cleanup on next launch.
+    console.warn("Could not remove deleted chat requests from offline storage");
+  }
+}
+
 export async function getQueuedChatRequests(): Promise<QueuedChatRequest[]> {
   return withQueueStorage(loadQueue);
 }

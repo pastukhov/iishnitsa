@@ -21,7 +21,7 @@ import { ThemedView } from "@/components/ThemedView";
 import { Spacing, BorderRadius, Typography } from "@/constants/theme";
 import ChatScreen from "@/screens/ChatScreen";
 import { localDayDifference } from "@/lib/calendar";
-import { useChatStore } from "@/lib/store";
+import { CHAT_UNDO_MS, useChatStore } from "@/lib/store";
 import type { RootStackParamList } from "@/navigation/RootStackNavigator";
 import { useTranslations } from "@/lib/translations";
 import Toast from "react-native-toast-message";
@@ -91,7 +91,7 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
       type: "info",
       text1: t.chatDeleted,
       text2: t.tapToUndo,
-      visibilityTime: 5000,
+      visibilityTime: CHAT_UNDO_MS,
       onPress: () => {
         restoreChat(chatToDelete);
         Toast.hide();

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import YAML from "yaml";
+import { pruneDeletedChatRequests } from "@/lib/offline-queue";
 import {
   normalizeMemoryLimit,
   normalizeMemoryAccountId,
@@ -110,7 +111,7 @@ interface ChatStore {
   isLoading: boolean;
   isStreaming: boolean;
 
-  loadFromStorage: () => Promise<void>;
+  loadFromStorage: () => Promise<void | false>;
   createNewChat: () => void;
   selectChat: (chatId: string) => void;
   deleteChat: (chatId: string) => void;
@@ -385,6 +386,17 @@ function questionTitle(message?: Message): string {
 // Undo may discard only the original, untouched automatic replacement.
 // Store updates replace chat objects, so identity protects edits made after deletion.
 const undoReplacements = new WeakMap<Chat, Chat>();
+export const CHAT_UNDO_MS = 5000;
+const pendingCleanup = new Map<string, ReturnType<typeof setTimeout>>();
+
+async function readStored(key: string) {
+  try {
+    return await AsyncStorage.getItem(key);
+  } catch {
+    // Retry an unavailable key once. A failed read is not an empty store.
+    return AsyncStorage.getItem(key);
+  }
+}
 
 const createNewChatObject = (): Chat => ({
   id: generateId(),
@@ -408,10 +420,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     try {
       const [chatsJson, currentChatJson, settingsJson, versionJson] =
         await Promise.all([
-          AsyncStorage.getItem(STORAGE_KEYS.CHATS),
-          AsyncStorage.getItem(STORAGE_KEYS.CURRENT_CHAT),
-          AsyncStorage.getItem(STORAGE_KEYS.SETTINGS),
-          AsyncStorage.getItem(STORAGE_KEYS.VERSION),
+          readStored(STORAGE_KEYS.CHATS),
+          readStored(STORAGE_KEYS.CURRENT_CHAT),
+          readStored(STORAGE_KEYS.SETTINGS),
+          readStored(STORAGE_KEYS.VERSION),
         ]);
 
       const storedVersion = versionJson ? parseInt(versionJson, 10) : 0;
@@ -453,13 +465,24 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         set({ currentChatId: chats[0]?.id || null });
       }
 
+      // A process exit can interrupt the undo timer. Only prune against a
+      // successfully loaded conversation list in the same account.
+      if (chatsJson) {
+        await pruneDeletedChatRequests(
+          settings.memoryAccountId.trim(),
+          (id) =>
+            !pendingCleanup.has(id) &&
+            !get().chats.some((chat) => chat.id === id),
+        );
+      }
+
       // Persist current version if upgraded
       if (storedVersion < STORE_VERSION) {
         AsyncStorage.setItem(STORAGE_KEYS.VERSION, STORE_VERSION.toString());
       }
     } catch (error) {
       console.error("Failed to load from storage:", error);
-      get().createNewChat();
+      return false;
     }
   },
 
@@ -479,6 +502,23 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   },
 
   deleteChat: (chatId: string) => {
+    const snapshot = get();
+    if (snapshot.chats.some((chat) => chat.id === chatId)) {
+      const owner = snapshot.settings.memoryAccountId.trim();
+      pendingCleanup.set(
+        chatId,
+        setTimeout(() => {
+          pendingCleanup.delete(chatId);
+          void pruneDeletedChatRequests(
+            owner,
+            (id) =>
+              id === chatId &&
+              !pendingCleanup.has(id) &&
+              !get().chats.some((chat) => chat.id === id),
+          );
+        }, CHAT_UNDO_MS),
+      );
+    }
     set((state) => {
       const newChats = state.chats.filter((c) => c.id !== chatId);
       let newCurrentChatId = state.currentChatId;
@@ -860,6 +900,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   },
 
   restoreChat: (chat: Chat) => {
+    clearTimeout(pendingCleanup.get(chat.id));
+    pendingCleanup.delete(chat.id);
     set((state) => {
       const exists = state.chats.some((c) => c.id === chat.id);
       if (exists) return {};

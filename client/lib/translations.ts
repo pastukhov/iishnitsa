@@ -63,6 +63,7 @@ export const TRANSLATIONS = {
     allPrompts: "All Prompts",
     searchResults: "Search Results",
     loading: "Loading...",
+    historyReadFailed: "Could not read saved chats and settings.",
     retry: "Retry",
   },
   ru: {
@@ -123,6 +124,7 @@ export const TRANSLATIONS = {
     allPrompts: "Все промпты",
     searchResults: "Результаты поиска",
     loading: "Загрузка...",
+    historyReadFailed: "Не удалось прочитать переписку и настройки.",
     retry: "Повторить",
   },
 };
