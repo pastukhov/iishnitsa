@@ -22,6 +22,7 @@ export interface Message {
   content: string;
   timestamp: string;
   attachments?: MessageAttachment[];
+  questionDeleted?: boolean;
   responseStatus?: "stopped" | "stopped-after-mcp-dispatch";
 }
 
@@ -365,6 +366,19 @@ const getDefaultChatTitle = (): string => {
   return t.newChat;
 };
 
+function questionTitle(message?: Message): string {
+  if (message?.content) {
+    return (
+      message.content.slice(0, 50) + (message.content.length > 50 ? "..." : "")
+    );
+  }
+  return message?.attachments?.length ? "[Image]" : getDefaultChatTitle();
+}
+
+// Undo may discard only the original, untouched automatic replacement.
+// Store updates replace chat objects, so identity protects edits made after deletion.
+const undoReplacements = new WeakMap<Chat, Chat>();
+
 const createNewChatObject = (): Chat => ({
   id: generateId(),
   title: getDefaultChatTitle(),
@@ -461,6 +475,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         newCurrentChatId = newChats[0]?.id || null;
         if (!newCurrentChatId) {
           const newChat = createNewChatObject();
+          const removed = state.chats.find((chat) => chat.id === chatId);
+          if (removed) undoReplacements.set(removed, newChat);
           newChats.push(newChat);
           newCurrentChatId = newChat.id;
         }
@@ -486,16 +502,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       const updatedChats = state.chats.map((chat) => {
         if (chat.id === state.currentChatId) {
           const updatedMessages = [...chat.messages, newMessage];
-          let title = chat.title;
-          if (chat.messages.length === 0 && message.role === "user") {
-            if (message.content) {
-              title =
-                message.content.slice(0, 50) +
-                (message.content.length > 50 ? "..." : "");
-            } else if (message.attachments && message.attachments.length > 0) {
-              title = "[Image]";
-            }
-          }
+          const title =
+            message.role === "user" &&
+            !chat.messages.some((item) => item.role === "user")
+              ? questionTitle(newMessage)
+              : chat.title;
           return {
             ...chat,
             messages: updatedMessages,
@@ -821,9 +832,22 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     set((state) => {
       const exists = state.chats.some((c) => c.id === chat.id);
       if (exists) return {};
-      const newChats = [...state.chats, chat];
+      const replacement = undoReplacements.get(chat);
+      undoReplacements.delete(chat);
+      const replace =
+        replacement &&
+        state.chats.length === 1 &&
+        state.chats[0] === replacement &&
+        state.currentChatId === replacement.id;
+      const newChats = replace ? [chat] : [...state.chats, chat];
+      if (replace) {
+        AsyncStorage.setItem(STORAGE_KEYS.CURRENT_CHAT, chat.id);
+      }
       AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(newChats));
-      return { chats: newChats };
+      return {
+        chats: newChats,
+        currentChatId: replace ? chat.id : state.currentChatId,
+      };
     });
   },
 
@@ -844,9 +868,26 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     set((state) => {
       const updatedChats = state.chats.map((chat) => {
         if (chat.id === state.currentChatId) {
+          const index = chat.messages.findIndex((m) => m.id === messageId);
+          if (index < 0) return chat;
+          const messages = chat.messages.slice();
+          const [removed] = messages.splice(index, 1);
+          // Never let an orphaned reply become associated with an older question.
+          if (
+            removed.role === "user" &&
+            messages[index]?.role === "assistant"
+          ) {
+            messages[index] = { ...messages[index], questionDeleted: true };
+          }
+          const firstQuestion = chat.messages.find((m) => m.role === "user");
+          const title =
+            firstQuestion === removed && chat.title === questionTitle(removed)
+              ? questionTitle(messages.find((m) => m.role === "user"))
+              : chat.title;
           return {
             ...chat,
-            messages: chat.messages.filter((m) => m.id !== messageId),
+            title,
+            messages,
             updatedAt: new Date().toISOString(),
           };
         }
