@@ -384,6 +384,71 @@ it("does not offer Stop for direct image generation or offline replay", async ()
   await act(async () => callbacks.onItemFinish?.());
 });
 
+async function switchDuringReplay() {
+  const replay = queue.mock.calls.at(-1)![0];
+  await act(async () => replay.onItemStart?.());
+  await act(async () => {
+    useChatStore.getState().selectChat("two");
+  });
+  return replay;
+}
+
+it("leaves a different composer available and never clears its foreground run", async () => {
+  const replay = await switchDuringReplay();
+  expect(screen.root.findByType(TextInput).props.editable).toBe(true);
+  expect(screen.root.findByType(FlatList).props.ListFooterComponent).toBeNull();
+  await ask("Independent request");
+  await act(async () => replay.onItemFinish?.());
+  expect(screen.root.findByType(TextInput).props.editable).toBe(false);
+  await press("Stop response");
+});
+
+it("persists a replay chunk in the original chat after navigation", async () => {
+  const replay = await switchDuringReplay();
+  await act(async () => {
+    replay.onChunk("Delayed response");
+  });
+  expect(messages()).toHaveLength(0);
+  await act(async () => {
+    useChatStore.getState().selectChat("one");
+  });
+  expect(screen.root.findByType(TextInput).props.editable).toBe(false);
+  await act(async () => replay.onItemFinish?.());
+  expect(messages()[0].content).toBe("Delayed response");
+  expect(screen.root.findByType(TextInput).props.editable).toBe(true);
+});
+
+it("stores an image-only replay on the original assistant message", async () => {
+  const replay = await switchDuringReplay();
+  const image: MessageAttachment = {
+    id: "image",
+    type: "image",
+    uri: "file:///answer.png",
+    mimeType: "image/png",
+  };
+  await act(async () => {
+    replay.onAttachment?.(image);
+    replay.onItemFinish?.();
+  });
+  expect(messages()).toHaveLength(0);
+  expect(useChatStore.getState().chats[0].messages[0].attachments).toEqual([
+    image,
+  ]);
+});
+
+it("invalidates replay updates permanently when the account changes", async () => {
+  const replay = await switchDuringReplay();
+  await act(async () => {
+    const state = useChatStore.getState();
+    state.updateSettings({ memoryAccountId: "other" });
+    state.updateSettings({ memoryAccountId: "account" });
+    state.selectChat("one");
+    replay.onChunk("stale");
+    replay.onItemFinish?.();
+  });
+  expect(messages()[0].content).toBe("");
+});
+
 it("defers a pending replay during a foreground run, even if its probe began earlier", async () => {
   const replay = queue.mock.calls.at(-1)![0];
   expect(replay.canStart?.()).toBe(true);

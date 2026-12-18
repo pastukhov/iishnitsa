@@ -230,6 +230,7 @@ export async function flushQueuedChatMessages(options: {
   chatId?: string | null;
   canStart?: () => boolean;
   onChunk: (content: string) => void;
+  onAttachment?: (attachment: MessageAttachment) => void;
   /** Called under the queue gate before dispatch. Null consumes a withdrawn request. */
   prepareReplay?: (payload: QueuedChatPayload) => Message[] | null;
   onItemStart?: () => void;
@@ -277,6 +278,7 @@ export async function flushQueuedChatMessages(options: {
           payload.mcpEnabled,
           {
             toolPolicy,
+            onAttachment: options.onAttachment,
             systemPrompt: payload.systemPrompt,
             chatPrompt: payload.chatPrompt,
             memorySettings: payload.memorySettings ?? options.memorySettings,

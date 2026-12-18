@@ -346,6 +346,30 @@ describe("api", () => {
   });
 
   describe("flushQueuedChatMessages", () => {
+    it("forwards the attachment callback for replayed images", async () => {
+      const onAttachment = jest.fn();
+      jest
+        .mocked(offlineQueue.flushQueuedChatRequests)
+        .mockImplementationOnce(async ({ handler }) => {
+          await handler({
+            messages: mockMessages,
+            endpoint: mockEndpoint,
+            mcpEnabled: false,
+            mcpServers: [],
+          });
+          return { processed: 1, failed: 0, remaining: 0 };
+        });
+      await flushQueuedChatMessages({ onAttachment, onChunk: jest.fn() });
+      expect(agentCore.runAgentChat).toHaveBeenCalledWith(
+        mockMessages,
+        mockEndpoint,
+        expect.any(Function),
+        [],
+        false,
+        expect.objectContaining({ onAttachment }),
+      );
+    });
+
     it("delegates to offline queue flush", async () => {
       (offlineQueue.flushQueuedChatRequests as jest.Mock).mockResolvedValueOnce(
         {
