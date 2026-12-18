@@ -225,6 +225,20 @@ export async function sendChatMessage(
   }
 }
 
+function replayMemorySettings(
+  saved?: MemorySettings,
+  current?: MemorySettings,
+) {
+  if (!saved || !current) return saved ?? current;
+  // A queued request cannot restore revoked permissions or acquire new ones.
+  return {
+    ...saved,
+    enabled: saved.enabled && current.enabled,
+    autoSave: saved.autoSave && current.autoSave,
+    autoSummary: saved.autoSummary && current.autoSummary,
+  };
+}
+
 export async function flushQueuedChatMessages(options: {
   toolPolicy?: ToolPolicyOptions;
   chatId?: string | null;
@@ -261,7 +275,14 @@ export async function flushQueuedChatMessages(options: {
         return false;
       }
     },
-    shouldRetry: (error) => !(error instanceof UnsafeChatReplayError),
+    shouldRetry: (error) => {
+      if (error instanceof UnsafeChatReplayError) return false;
+      // Replaying the same stored credentials cannot repair an auth failure.
+      if (error && typeof error === "object" && "status" in error) {
+        return error.status !== 401 && error.status !== 403;
+      }
+      return true;
+    },
     handler: async (payload) => {
       let toolExecutionAttempted = false;
       const history = options.prepareReplay
@@ -281,7 +302,10 @@ export async function flushQueuedChatMessages(options: {
             onAttachment: options.onAttachment,
             systemPrompt: payload.systemPrompt,
             chatPrompt: payload.chatPrompt,
-            memorySettings: payload.memorySettings ?? options.memorySettings,
+            memorySettings: replayMemorySettings(
+              payload.memorySettings,
+              options.memorySettings,
+            ),
             memoryScope,
             onMemoryError: options.onMemoryError,
             onToolExecutionAttempt: () => {

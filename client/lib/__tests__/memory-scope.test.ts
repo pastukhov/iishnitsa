@@ -195,6 +195,64 @@ test("throwing memory-error observer cannot cause queue replay", async () => {
   expect(data.has("@ai_agent_offline_queue")).toBe(false);
 });
 
+test.each([true, false])(
+  "replay requires memory permission at both enqueue and dispatch (initially enabled=%s)",
+  async (enabled) => {
+    await remember(scopeA, "sensitive fixture");
+    transport.mockRejectedValueOnce(new Error("Network request failed"));
+    await send(scopeA, {
+      memorySettings: { ...settings, enabled, autoSummary: true },
+    });
+    transport.mockClear();
+    const outcome = await flushQueuedChatMessages({
+      memoryScope: scopeA,
+      memorySettings: { ...settings, enabled: !enabled },
+      onChunk: jest.fn(),
+    });
+    expect(outcome.processed).toBe(1);
+    expect(transport.mock.calls[0][1].body).not.toContain("sensitive fixture");
+  },
+);
+
+test("legacy queued payload without settings uses the current memory switch", async () => {
+  await remember(scopeA, "private fixture");
+  transport.mockRejectedValueOnce(new Error("Network request failed"));
+  await send(scopeA, { memorySettings: undefined });
+  transport.mockClear();
+  const outcome = await flushQueuedChatMessages({
+    memoryScope: scopeA,
+    memorySettings: { ...settings, enabled: false },
+    onChunk: jest.fn(),
+  });
+  expect(outcome.processed).toBe(1);
+  expect(transport.mock.calls[0][1].body).not.toContain("private fixture");
+});
+
+test.each([401, 403])(
+  "consumes a queued request after HTTP %i without reusing rejected credentials",
+  async (status) => {
+    transport.mockRejectedValueOnce(new Error("Network request failed"));
+    await send(scopeA);
+    transport.mockClear();
+    transport.mockResolvedValue({
+      ...result(),
+      ok: false,
+      status,
+      text: async () => "access denied",
+    });
+    const options = {
+      memoryScope: scopeA,
+      onChunk: jest.fn(),
+      onItemError: jest.fn(),
+    };
+    const outcome = await flushQueuedChatMessages(options);
+    await flushQueuedChatMessages(options);
+    expect(outcome).toEqual({ processed: 0, failed: 1, remaining: 0 });
+    expect(options.onItemError).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+  },
+);
+
 test("queued request retains scope and cannot replay under a different account", async () => {
   transport.mockRejectedValueOnce(new Error("Network request failed"));
   await send(scopeA);

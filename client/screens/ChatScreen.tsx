@@ -313,6 +313,14 @@ function notifyMemoryWriteFailure() {
 
 const queuedNotice = "Queued. Will retry when you're back online.";
 
+function isModelContext(message: Message) {
+  return (
+    message.role !== "assistant" ||
+    (message.content !== queuedNotice &&
+      Boolean(message.content || message.attachments?.length))
+  );
+}
+
 type ForegroundRun = {
   chatId: string;
   accountId: string;
@@ -644,12 +652,9 @@ export default function ChatScreen() {
             (next?.role === "assistant" && next.content === queuedNotice
               ? next.id
               : undefined);
-          const retained = new Set(live.map((m) => m.id));
-          return payload.messages.filter(
-            (m) =>
-              retained.has(m.id) &&
-              !(m.role === "assistant" && m.content === queuedNotice),
-          );
+          // Earlier queue items may have completed since this question was saved.
+          // Never include later messages from the same chat.
+          return live.slice(0, index + 1).filter(isModelContext);
         },
         onItemStart: () => {
           if (!canStart()) return;
@@ -820,12 +825,7 @@ export default function ChatScreen() {
           return;
         }
 
-        const messages = history.filter(
-          (message) =>
-            message.role !== "assistant" ||
-            message.content ||
-            message.attachments?.length,
-        );
+        const messages = history.filter(isModelContext);
         const requestChatPrompt =
           requestChat.promptSelection === "preset" && requestChat.promptId
             ? getPromptById(requestChat.promptId)?.prompt
