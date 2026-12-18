@@ -518,46 +518,6 @@ export default function ChatScreen() {
     settings.endpoint.model,
     settings.endpoint.providerId,
   ]);
-  const resolveEndpointForRequest = useCallback(
-    async (endpoint: EndpointConfig, isCurrent: () => boolean) => {
-      const error = endpointConfigurationError(endpoint);
-      if (error) return { error };
-
-      if (endpoint.model) {
-        return { endpoint: endpoint };
-      }
-
-      if (endpoint.providerId !== "custom") {
-        return { endpoint: endpoint };
-      }
-
-      const result = await testConnection(endpoint);
-      if (!result.success) {
-        return {
-          error: result.message || "Unable to detect models from the server.",
-        };
-      }
-
-      const detectedModel = result.models?.find(
-        (model) => !isImageGenerationModel(model),
-      );
-      if (!detectedModel) {
-        return {
-          error:
-            "No compatible chat models were returned. Select a model in Settings.",
-        };
-      }
-
-      if (
-        isCurrent() &&
-        useChatStore.getState().settings.endpoint === endpoint
-      ) {
-        updateEndpoint({ model: detectedModel });
-      }
-      return { endpoint: { ...endpoint, model: detectedModel } };
-    },
-    [updateEndpoint],
-  );
   const memorySummaryEnabled = currentChat?.memorySummaryEnabled ?? true;
 
   useEffect(() => {
@@ -817,16 +777,10 @@ export default function ChatScreen() {
       };
       let currentContent = "";
       try {
-        const resolution = await resolveEndpointForRequest(
-          requestSettings.endpoint,
-          isCurrent,
-        );
-        if (!isCurrent()) return;
-        if (!resolution.endpoint) {
-          failMessage(
-            resolution.error ||
-              "Please configure your API endpoint in Settings first.",
-          );
+        const endpoint = requestSettings.endpoint;
+        const configurationError = endpointConfigurationError(endpoint);
+        if (configurationError) {
+          failMessage(configurationError);
           return;
         }
 
@@ -840,10 +794,7 @@ export default function ChatScreen() {
               valid = false;
           });
           try {
-            const result = await requestImageGeneration(
-              resolution.endpoint,
-              userText,
-            );
+            const result = await requestImageGeneration(endpoint, userText);
             if (valid)
               updateAssistantMessage(run.chatId, run.assistantId, {
                 content: result.revisedPrompt ?? "",
@@ -871,7 +822,7 @@ export default function ChatScreen() {
 
         await sendChatMessage(
           messages,
-          resolution.endpoint,
+          endpoint,
           (chunk) => {
             if (!isCurrent()) return;
             currentContent = chunk;
@@ -901,6 +852,14 @@ export default function ChatScreen() {
               : undefined,
             onQueued: () => {
               updateMessage(queuedNotice);
+            },
+            onModelDetected: (model) => {
+              if (
+                isCurrent() &&
+                useChatStore.getState().settings.endpoint === endpoint
+              ) {
+                updateEndpoint({ model });
+              }
             },
             onDecision: (decision) => {
               if (isCurrent()) setLastDecision(decision);
@@ -941,7 +900,7 @@ export default function ChatScreen() {
       updateAssistantMessage,
       setIsStreaming,
       autoResolvedModel,
-      resolveEndpointForRequest,
+      updateEndpoint,
       finishForeground,
     ],
   );
@@ -951,6 +910,16 @@ export default function ChatScreen() {
     const hasAttachments = pendingAttachments.length > 0;
     const state = useChatStore.getState();
     if ((!text && !hasAttachments) || state.isStreaming) return;
+    if (
+      hasAttachments &&
+      !getProviderDefaultCapabilities(state.settings.endpoint.providerId)
+        .supportsVision
+    ) {
+      Alert.alert(
+        "This provider cannot receive images. Remove the image or select a compatible provider.",
+      );
+      return;
+    }
 
     if (Platform.OS !== "web") {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
