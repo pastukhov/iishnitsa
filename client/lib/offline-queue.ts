@@ -5,6 +5,7 @@ import { MemorySettings, type MemoryScope } from "@/lib/agent/memory";
 
 export interface QueuedChatPayload {
   chatId?: string | null;
+  assistantId?: string;
   messages: Message[];
   endpoint: EndpointConfig;
   mcpServers: MCPServer[];

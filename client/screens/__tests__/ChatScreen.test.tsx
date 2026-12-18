@@ -182,21 +182,26 @@ it("follows streaming content only while reading near the end", async () => {
   const scroll = jest
     .spyOn(list.instance, "scrollToEnd")
     .mockImplementation(() => {});
-  const move = (y: number) =>
-    list.props.onScroll({
+  const move = (y: number, event = "onScroll") =>
+    list.props[event]({
       nativeEvent: {
         contentOffset: { y },
         layoutMeasurement: { height: 500 },
         contentSize: { height: 2000 },
       },
     });
+  list.props.onScrollBeginDrag();
   move(0);
+  move(0, "onScrollEndDrag");
   await act(async () => runs[0].chunk("long".repeat(500)));
   list.props.onContentSizeChange(300, 2000);
   expect(scroll).not.toHaveBeenCalled();
   move(1490);
   list.props.onContentSizeChange(300, 2200);
   expect(scroll).toHaveBeenCalledWith({ animated: true });
+  move(1000);
+  list.props.onContentSizeChange(300, 2400);
+  expect(scroll).toHaveBeenCalledTimes(2);
 });
 
 it.each(["success", "failure", "account switch"])(
