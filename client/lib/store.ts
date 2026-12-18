@@ -418,17 +418,22 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         memorySummaryEnabled: chat.memorySummaryEnabled ?? true,
       }));
       const currentChatId = currentChatJson || null;
-      const parsedSettings = settingsJson ? JSON.parse(settingsJson) : null;
-      const settings = parsedSettings
-        ? migrateSettings({
-            ...defaultSettings,
-            ...parsedSettings,
-            endpoint: {
-              ...defaultSettings.endpoint,
-              ...(parsedSettings.endpoint || {}),
-            },
-          })
-        : defaultSettings;
+      let settings = defaultSettings;
+      if (settingsJson) {
+        try {
+          const parsed = JSON.parse(settingsJson);
+          if (parsed) {
+            settings = migrateSettings({
+              ...defaultSettings,
+              ...parsed,
+              endpoint: { ...defaultSettings.endpoint, ...parsed.endpoint },
+            });
+          }
+        } catch {
+          // A broken settings record must never trigger chat initialization.
+          console.warn("Could not load settings. Using defaults.");
+        }
+      }
 
       set({ chats, currentChatId, settings });
 
