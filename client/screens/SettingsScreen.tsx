@@ -60,6 +60,7 @@ function InputField({
   value,
   onChangeText,
   placeholder,
+  onBlur,
   secureTextEntry = false,
   multiline = false,
   keyboardType = "default",
@@ -70,6 +71,7 @@ function InputField({
   label: string;
   value: string;
   onChangeText: (text: string) => void;
+  onBlur?: () => void;
   placeholder?: string;
   secureTextEntry?: boolean;
   multiline?: boolean;
@@ -105,6 +107,7 @@ function InputField({
           ]}
           value={value}
           onChangeText={onChangeText}
+          onBlur={onBlur}
           placeholder={placeholder}
           placeholderTextColor={theme.textSecondary}
           secureTextEntry={secureTextEntry && !showPassword}
@@ -277,6 +280,8 @@ export default function SettingsScreen() {
   } = useChatStore();
   const t = useTranslations();
 
+  const [importanceInput, setImportanceInput] = useState<string | null>(null);
+  const connectionVersion = useRef(0);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     success: boolean;
@@ -388,9 +393,15 @@ export default function SettingsScreen() {
   }, [modelOptions]);
 
   useEffect(() => {
-    setModelOptions([]);
+    // Invalidate both pending and debounced requests, including on model edits.
+    connectionVersion.current++;
+    setIsTesting(false);
     setModelStatus(null);
     setTestResult(null);
+  }, [settings.endpoint]);
+
+  useEffect(() => {
+    setModelOptions([]);
   }, [
     settings.endpoint.apiKey,
     settings.endpoint.providerId,
@@ -404,11 +415,13 @@ export default function SettingsScreen() {
       return;
     }
 
+    const version = connectionVersion.current;
     let cancelled = false;
     const fetchModels = async () => {
+      if (version !== connectionVersion.current) return;
       setModelStatus({ loading: true });
       const result = await testConnection(settings.endpoint);
-      if (cancelled) return;
+      if (cancelled || version !== connectionVersion.current) return;
 
       if (result.success && result.models && result.models.length > 0) {
         setModelOptions(result.models);
@@ -445,6 +458,7 @@ export default function SettingsScreen() {
     if (Platform.OS !== "web") {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
+    const version = ++connectionVersion.current;
     setIsTesting(true);
     setTestResult(null);
     setModelOptions([]);
@@ -452,6 +466,7 @@ export default function SettingsScreen() {
 
     const endpoint = settings.endpoint;
     const result = await testConnection(endpoint);
+    if (version !== connectionVersion.current) return;
     setIsTesting(false);
     if (useChatStore.getState().settings.endpoint !== endpoint) return;
     const resultMessage =
@@ -677,10 +692,15 @@ export default function SettingsScreen() {
     const savedKey = providerKeys[providerId] ?? "";
     const savedFolderId = providerFolderIds[providerId] ?? "";
 
-    updateSettings({ providerKeys, providerFolderIds });
+    const customBaseUrl =
+      currentProviderId === "custom"
+        ? settings.endpoint.baseUrl
+        : settings.customBaseUrl;
+    updateSettings({ providerKeys, providerFolderIds, customBaseUrl });
     updateEndpoint({
       providerId,
-      baseUrl: providerId === "custom" ? "" : provider.baseUrl,
+      baseUrl:
+        providerId === "custom" ? (customBaseUrl ?? "") : provider.baseUrl,
       model: "",
       apiKey: savedKey,
       folderId: provider.requiresFolderId ? savedFolderId : undefined,
@@ -695,10 +715,11 @@ export default function SettingsScreen() {
   };
 
   const handleMemoryImportanceChange = (text: string) => {
-    const parsed = Number(text);
-    if (!Number.isFinite(parsed)) return;
-    const clamped = Math.max(0, Math.min(1, parsed));
-    updateSettings({ memoryMinImportance: clamped });
+    if (!/^\d*([.,]\d*)?$/.test(text)) return;
+    setImportanceInput(text);
+    if (!text || /[.,]$/.test(text)) return;
+    const parsed = Number(text.replace(",", "."));
+    updateSettings({ memoryMinImportance: Math.min(1, parsed) });
   };
 
   const handleMemoryTtlChange = (text: string) => {
@@ -1522,7 +1543,10 @@ export default function SettingsScreen() {
                 />
                 <InputField
                   label="Minimum importance"
-                  value={String(settings.memoryMinImportance)}
+                  value={
+                    importanceInput ?? String(settings.memoryMinImportance)
+                  }
+                  onBlur={() => setImportanceInput(null)}
                   onChangeText={handleMemoryImportanceChange}
                   placeholder="0.5"
                   keyboardType="decimal-pad"
