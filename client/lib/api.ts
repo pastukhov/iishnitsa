@@ -279,7 +279,8 @@ export async function flushQueuedChatMessages(options: {
   prepareReplay?: (payload: QueuedChatPayload) => Message[] | null;
   onItemStart?: () => void;
   onItemFinish?: () => void;
-  onItemError?: (error: any) => void;
+  getMCPSettings?: () => { mcpServers: MCPServer[]; mcpEnabled: boolean };
+  onItemError?: (error: any, partial: boolean, toolAttempted: boolean) => void;
   memorySettings?: MemorySettings;
   memoryScope?: MemoryScope;
   onMemoryError?: (code: "memory_write_failed") => void;
@@ -289,6 +290,7 @@ export async function flushQueuedChatMessages(options: {
       ? undefined
       : validateMemoryScope(options.memoryScope);
   const toolPolicy = snapshotToolPolicyOptions(options.toolPolicy);
+  let outputStarted = false;
   return await flushQueuedChatRequests({
     ...(options.canStart ? { canStart: options.canStart } : {}),
     filter: (item) => {
@@ -306,7 +308,7 @@ export async function flushQueuedChatMessages(options: {
       }
     },
     shouldRetry: (error) => {
-      if (error instanceof UnsafeChatReplayError) return false;
+      if (outputStarted || error instanceof UnsafeChatReplayError) return false;
       // Replaying the same stored credentials cannot repair an auth failure.
       if (error && typeof error === "object" && "status" in error) {
         return error.status !== 401 && error.status !== 403;
@@ -314,6 +316,7 @@ export async function flushQueuedChatMessages(options: {
       return true;
     },
     handler: async (payload) => {
+      outputStarted = false;
       let toolExecutionAttempted = false;
       const history = options.prepareReplay
         ? options.prepareReplay(payload)
@@ -324,15 +327,38 @@ export async function flushQueuedChatMessages(options: {
         const replayEndpoint = isAutoEndpoint(payload.endpoint)
           ? await discoverEndpoint(payload.endpoint)
           : payload.endpoint;
+        const live = options.getMCPSettings?.();
+        const servers = live
+          ? payload.mcpServers.filter(
+              (saved) =>
+                payload.mcpEnabled &&
+                live.mcpEnabled &&
+                saved.enabled &&
+                live.mcpServers.some(
+                  (current) =>
+                    current.enabled &&
+                    current.id === saved.id &&
+                    current.url === saved.url &&
+                    current.token === saved.token &&
+                    current.name === saved.name,
+                ),
+            )
+          : payload.mcpServers;
         await runAgentChat(
           history,
           replayEndpoint,
-          options.onChunk,
-          payload.mcpServers,
-          payload.mcpEnabled,
+          (chunk) => {
+            if (chunk) outputStarted = true;
+            options.onChunk(chunk);
+          },
+          servers,
+          live ? servers.length > 0 : payload.mcpEnabled,
           {
             toolPolicy,
-            onAttachment: options.onAttachment,
+            onAttachment: (attachment) => {
+              outputStarted = true;
+              options.onAttachment?.(attachment);
+            },
             systemPrompt: payload.systemPrompt,
             chatPrompt: payload.chatPrompt,
             memorySettings: replayMemorySettings(
@@ -350,7 +376,7 @@ export async function flushQueuedChatMessages(options: {
         const failure = toolExecutionAttempted
           ? new UnsafeChatReplayError(error)
           : error;
-        options.onItemError?.(failure);
+        options.onItemError?.(failure, outputStarted, toolExecutionAttempted);
         throw failure;
       } finally {
         options.onItemFinish?.();

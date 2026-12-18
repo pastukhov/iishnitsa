@@ -474,8 +474,18 @@ describe("api", () => {
         expect.any(Function),
         [],
         false,
-        expect.objectContaining({ onAttachment }),
+        expect.objectContaining({ onAttachment: expect.any(Function) }),
       );
+      const image = {
+        id: "img",
+        type: "image",
+        uri: "file:///a.png",
+        mimeType: "image/png",
+      } as const;
+      jest.mocked(agentCore.runAgentChat).mock.calls.at(-1)![5]!.onAttachment!(
+        image,
+      );
+      expect(onAttachment).toHaveBeenCalledWith(image);
     });
 
     it("delegates to offline queue flush", async () => {

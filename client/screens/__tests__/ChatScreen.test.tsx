@@ -577,6 +577,7 @@ it("invalidates replay updates permanently when the account changes", async () =
     state.updateSettings({ memoryAccountId: "other" });
     state.updateSettings({ memoryAccountId: "account" });
     state.selectChat("one");
+    expect(replay.getMCPSettings).toThrow(/no longer available/);
     replay.onChunk("stale");
     replay.onItemFinish?.();
   });

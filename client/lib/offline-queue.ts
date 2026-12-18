@@ -161,7 +161,11 @@ export async function flushQueuedChatRequests(options: {
     let processed = 0;
     let failed = 0;
 
+    // A retryable failure leaves a gap in this thread's conversation history.
+    const deferred = new Set<string>();
     for (const item of queue) {
+      const chatId = item.payload.chatId;
+      if (chatId && deferred.has(chatId)) continue;
       if (options.filter && !options.filter(item)) continue;
       if (options.maxItems && processed >= options.maxItems) continue;
 
@@ -190,6 +194,7 @@ export async function flushQueuedChatRequests(options: {
       } catch (error: any) {
         failed += 1;
         if (!options.shouldRetry || options.shouldRetry(error)) {
+          if (chatId) deferred.add(chatId);
           retry = {
             ...item,
             attempts: item.attempts + 1,
