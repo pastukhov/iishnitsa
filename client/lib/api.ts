@@ -114,9 +114,9 @@ export async function sendChatMessage(
       await runAgentChat(
         messages,
         selected,
-        options?.fallbackEndpoint
+        options?.fallbackEndpoint || options?.queueOnFailure
           ? (chunk) => {
-              outputStarted = true;
+              if (chunk) outputStarted = true;
               onChunk(chunk);
             }
           : onChunk,
@@ -184,6 +184,7 @@ export async function sendChatMessage(
     if (
       !skillContext &&
       textDelegation === undefined &&
+      !outputStarted &&
       options?.queueOnFailure &&
       isNetworkError(error)
     ) {

@@ -110,6 +110,23 @@ describe("api", () => {
       ).rejects.toThrow("Agent failed");
     });
 
+    it("does not automatically replay a partially delivered answer", async () => {
+      jest
+        .mocked(agentCore.runAgentChat)
+        .mockImplementationOnce(async (_messages, _endpoint, chunk) => {
+          chunk("");
+          chunk("Step one");
+          chunk("");
+          throw new Error("Network request failed");
+        });
+      await expect(
+        sendChatMessage(mockMessages, mockEndpoint, jest.fn(), [], false, {
+          queueOnFailure: true,
+        }),
+      ).rejects.toThrow("Network request failed");
+      expect(offlineQueue.enqueueChatRequest).not.toHaveBeenCalled();
+    });
+
     it("queues on network failure when enabled", async () => {
       (agentCore.runAgentChat as jest.Mock).mockRejectedValueOnce(
         new Error("Network request failed"),
