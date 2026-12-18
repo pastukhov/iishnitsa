@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import React from "react";
-import { FlatList, TextInput } from "react-native";
+import { ActionSheetIOS, FlatList, TextInput } from "react-native";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import ChatScreen from "../ChatScreen";
 import { sendChatMessage, flushQueuedChatMessages } from "@/lib/api";
 import { requestImageGeneration } from "@/lib/tool-dispatch";
-import { useChatStore, type Chat } from "@/lib/store";
+import { pickImageFromLibrary } from "@/lib/image-utils";
+import { useChatStore, type Chat, type MessageAttachment } from "@/lib/store";
 
+jest.mock("@/lib/image-utils", () => ({ pickImageFromLibrary: jest.fn() }));
 jest.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: jest.fn(), navigate: jest.fn() }),
   DrawerActions: { openDrawer: jest.fn() },
@@ -122,6 +124,135 @@ async function ask(text: string) {
 }
 
 const messages = () => useChatStore.getState().getCurrentChat()!.messages;
+
+it("keeps text and attachments with their original chat, even across a delayed picker", async () => {
+  const input = () => screen.root.findByType(TextInput).props;
+  let finishPick!: (value: MessageAttachment) => void;
+  jest.mocked(pickImageFromLibrary).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishPick = resolve;
+      }),
+  );
+  jest
+    .spyOn(ActionSheetIOS, "showActionSheetWithOptions")
+    .mockImplementation((_, cb) => cb(1));
+  await act(async () => {
+    useChatStore.getState().updateEndpoint({ providerId: "openai" });
+    input().onChangeText("private");
+  });
+  const staleSend = button("Send message")!.props.onPress;
+  await press("Attach image");
+  await act(async () => {
+    useChatStore.getState().selectChat("two");
+  });
+  await act(async () => {
+    staleSend();
+    finishPick({
+      id: "img",
+      type: "image",
+      uri: "file:///img",
+      mimeType: "image/png",
+    });
+  });
+  expect(input().value).toBe("");
+  expect(button("Remove image")).toBeUndefined();
+  expect(messages()).toHaveLength(0);
+  await act(async () => {
+    useChatStore.getState().selectChat("one");
+  });
+  expect(input().value).toBe("private");
+  expect(button("Remove image")).toBeDefined();
+  await act(async () => {
+    useChatStore.getState().createNewChat();
+  });
+  expect(input().value).toBe("");
+  expect(button("Remove image")).toBeUndefined();
+  await act(async () => {
+    useChatStore.getState().updateSettings({ memoryAccountId: "other" });
+    useChatStore.getState().selectChat("one");
+  });
+  expect(input().value).toBe("");
+  expect(button("Remove image")).toBeUndefined();
+});
+
+it("follows streaming content only while reading near the end", async () => {
+  await ask("long answer");
+  const list = screen.root.findByType(FlatList);
+  const scroll = jest
+    .spyOn(list.instance, "scrollToEnd")
+    .mockImplementation(() => {});
+  const move = (y: number, event = "onScroll") =>
+    list.props[event]({
+      nativeEvent: {
+        contentOffset: { y },
+        layoutMeasurement: { height: 500 },
+        contentSize: { height: 2000 },
+      },
+    });
+  list.props.onScrollBeginDrag();
+  move(0);
+  move(0, "onScrollEndDrag");
+  await act(async () => runs[0].chunk("long".repeat(500)));
+  list.props.onContentSizeChange(300, 2000);
+  expect(scroll).not.toHaveBeenCalled();
+  move(1490);
+  list.props.onContentSizeChange(300, 2200);
+  expect(scroll).toHaveBeenCalledWith({ animated: true });
+  move(1000);
+  list.props.onContentSizeChange(300, 2400);
+  expect(scroll).toHaveBeenCalledTimes(2);
+});
+
+it.each(["success", "failure", "account switch"])(
+  "routes delayed images by their original chat and message IDs: %s",
+  async (outcome) => {
+    let resolve!: (
+      value: Awaited<ReturnType<typeof requestImageGeneration>>,
+    ) => void;
+    let reject!: (error: Error) => void;
+    generateImage.mockImplementationOnce(
+      () =>
+        new Promise((ok, fail) => {
+          resolve = ok;
+          reject = fail;
+        }),
+    );
+    await act(async () => {
+      useChatStore.getState().updateEndpoint({ model: "gpt-image-1" });
+    });
+    await ask("draw");
+    await act(async () => {
+      const state = useChatStore.getState();
+      state.selectChat("two");
+      if (outcome === "account switch") {
+        state.updateSettings({ memoryAccountId: "other" });
+        state.updateSettings({ memoryAccountId: "account" });
+      }
+    });
+    await act(async () => {
+      if (outcome === "failure") reject(new Error("broken"));
+      else
+        resolve({
+          attachment: {
+            id: "image",
+            type: "image",
+            uri: "file:///image.png",
+            mimeType: "image/png",
+          },
+        });
+    });
+    expect(messages()).toHaveLength(0);
+    await act(async () => {
+      useChatStore.getState().selectChat("one");
+    });
+    if (outcome === "success")
+      expect(messages()[1].attachments?.[0].id).toBe("image");
+    else if (outcome === "failure")
+      expect(messages()[1].content).toBe("Error: broken");
+    else expect(messages()[1].attachments).toBeUndefined();
+  },
+);
 
 it("stops a streamed answer, retains partial history and ignores stale callbacks and finally", async () => {
   await ask("First question");

@@ -48,6 +48,8 @@
 
 ## Testing Guidelines
 
+- `npm test -- --runInBand ChatScreen.test.tsx` checks chat-local drafts, scrolling and late image responses. Included in `check:required`.
+
 - `npm test -- --runInBand client/screens/__tests__/ChatScreen.test.tsx client/lib/__tests__/offline-queue.test.ts client/lib/runtime/__tests__/cancellation.test.ts client/lib/runtime/__tests__/cancellation-trace.test.ts`: verify mobile Stop for send and regenerate, preserved partial history, scope changes, late callbacks, offline replay isolation, and cancellation before or after actual tool dispatch. Included in `check:required`; transports use synthetic data.
 
 - `npm --offline --no-update-notifier run eval:harness`: reproduce the deterministic mobile execution report in `tmp/harness-eval.json` using synthetic SSE/MCP, controlled clocks and regression sensitivity probes. No live services or user data. See `docs/harness-evaluation.md`; scenarios also run in the required Jest suite.

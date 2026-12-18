@@ -321,6 +321,9 @@ type ForegroundRun = {
   mcpDispatched: boolean;
 };
 
+type Draft = { text: string; attachments: MessageAttachment[] };
+const emptyDraft: Draft = { text: "", attachments: [] };
+
 function matchesScope(chatId: string, accountId: string) {
   const state = useChatStore.getState();
   return (
@@ -338,10 +341,9 @@ export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const flatListRef = useRef<FlatList>(null);
-  const [inputText, setInputText] = useState("");
-  const [pendingAttachments, setPendingAttachments] = useState<
-    MessageAttachment[]
-  >([]);
+  const followLatest = useRef(true);
+  const dragging = useRef(false);
+  const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
   const [promptSelectorVisible, setPromptSelectorVisible] = useState(false);
   const [modelSelectorVisible, setModelSelectorVisible] = useState(false);
   const [modelCatalog, setModelCatalog] = useState<{
@@ -369,6 +371,46 @@ export default function ChatScreen() {
   } = useChatStore();
 
   const currentChat = getCurrentChat();
+  const draftId = currentChat?.id ?? "";
+  const { text: inputText, attachments: pendingAttachments } =
+    drafts.get(draftId) ?? emptyDraft;
+  const accountId = settings.memoryAccountId.trim();
+
+  const editDraft = useCallback(
+    (edit: (draft: Draft) => Draft) => {
+      const state = useChatStore.getState();
+      if (
+        state.settings.memoryAccountId.trim() !== accountId ||
+        (draftId && !state.chats.some((chat) => chat.id === draftId))
+      )
+        return;
+      setDrafts((prev) => {
+        const next = new Map(prev);
+        const draft = edit(prev.get(draftId) ?? emptyDraft);
+        if (draft.text || draft.attachments.length) next.set(draftId, draft);
+        else next.delete(draftId);
+        return next;
+      });
+    },
+    [accountId, draftId],
+  );
+
+  useEffect(
+    () =>
+      useChatStore.subscribe((state, previous) => {
+        if (
+          previous.settings.memoryAccountId !== state.settings.memoryAccountId
+        ) {
+          setDrafts(new Map());
+        } else if (state.chats.length < previous.chats.length) {
+          const remaining = new Set(state.chats.map((chat) => chat.id));
+          setDrafts(
+            (prev) => new Map([...prev].filter(([id]) => remaining.has(id))),
+          );
+        }
+      }),
+    [],
+  );
   const modelOptions =
     modelCatalog?.endpoint === settings.endpoint ? modelCatalog.models : [];
   const messages = useMemo(() => currentChat?.messages || [], [currentChat]);
@@ -655,12 +697,10 @@ export default function ChatScreen() {
   }, [currentChat]);
 
   useEffect(() => {
-    if (messages.length > 0) {
-      setTimeout(() => {
-        flatListRef.current?.scrollToEnd({ animated: true });
-      }, 100);
-    }
-  }, [messages.length]);
+    dragging.current = false;
+    followLatest.current = true;
+    if (draftId) flatListRef.current?.scrollToEnd({ animated: false });
+  }, [draftId]);
 
   const runForeground = useCallback(
     async (
@@ -714,11 +754,35 @@ export default function ChatScreen() {
 
         if (generatesImage) {
           updateMessage("Generating image...");
-          const result = await requestImageGeneration(
-            resolution.endpoint,
-            userText,
-          );
-          updateMessage(result.revisedPrompt ?? "", [result.attachment]);
+          // Image requests cannot be stopped. Route the result by original IDs
+          // after navigation, but invalidate it permanently on account change.
+          let valid = true;
+          const unsubscribe = useChatStore.subscribe((state) => {
+            if (state.settings.memoryAccountId.trim() !== run.accountId)
+              valid = false;
+          });
+          try {
+            const result = await requestImageGeneration(
+              resolution.endpoint,
+              userText,
+            );
+            if (valid)
+              updateAssistantMessage(run.chatId, run.assistantId, {
+                content: result.revisedPrompt ?? "",
+                attachments: [result.attachment],
+              });
+          } catch (error) {
+            if (valid)
+              updateAssistantMessage(run.chatId, run.assistantId, {
+                content:
+                  "Error: " +
+                  (error instanceof Error
+                    ? error.message
+                    : "Image generation failed"),
+              });
+          } finally {
+            unsubscribe();
+          }
           return;
         }
 
@@ -815,9 +879,15 @@ export default function ChatScreen() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
 
+    if (
+      (state.currentChatId ?? "") !== draftId ||
+      state.settings.memoryAccountId.trim() !== accountId
+    )
+      return;
     if (!state.getCurrentChat()) state.createNewChat();
-    setInputText("");
-    setPendingAttachments([]);
+    dragging.current = false;
+    followLatest.current = true;
+    editDraft(() => emptyDraft);
     addMessage({
       role: "user",
       content: text,
@@ -833,7 +903,15 @@ export default function ChatScreen() {
         text,
       );
     }
-  }, [addMessage, inputText, pendingAttachments, runForeground]);
+  }, [
+    accountId,
+    draftId,
+    editDraft,
+    addMessage,
+    inputText,
+    pendingAttachments,
+    runForeground,
+  ]);
 
   const canSend =
     Boolean(inputText.trim() || pendingAttachments.length > 0) && !isStreaming;
@@ -846,12 +924,13 @@ export default function ChatScreen() {
   const handleRemoveAttachment = useCallback(
     async (id: string) => {
       const attachment = pendingAttachments.find((a) => a.id === id);
-      if (attachment) {
-        await deleteImage(attachment.uri);
-      }
-      setPendingAttachments((prev) => prev.filter((a) => a.id !== id));
+      editDraft((draft) => ({
+        ...draft,
+        attachments: draft.attachments.filter((a) => a.id !== id),
+      }));
+      if (attachment) await deleteImage(attachment.uri);
     },
-    [pendingAttachments],
+    [editDraft, pendingAttachments],
   );
 
   const handleDeleteMessage = useCallback(
@@ -891,19 +970,25 @@ export default function ChatScreen() {
     [deleteMessagesFromIndex, runForeground],
   );
 
-  const handlePickImage = useCallback(async (source: "library" | "camera") => {
-    try {
-      const attachment =
-        source === "library"
-          ? await pickImageFromLibrary()
-          : await pickImageFromCamera();
-      if (attachment) {
-        setPendingAttachments((prev) => [...prev, attachment]);
+  const handlePickImage = useCallback(
+    async (source: "library" | "camera") => {
+      try {
+        const attachment =
+          source === "library"
+            ? await pickImageFromLibrary()
+            : await pickImageFromCamera();
+        if (attachment) {
+          editDraft((draft) => ({
+            ...draft,
+            attachments: [...draft.attachments, attachment],
+          }));
+        }
+      } catch (error: any) {
+        Alert.alert("Error", error.message || "Failed to pick image");
       }
-    } catch (error: any) {
-      Alert.alert("Error", error.message || "Failed to pick image");
-    }
-  }, []);
+    },
+    [editDraft],
+  );
 
   const showAttachOptions = useCallback(() => {
     if (Platform.OS === "ios") {
@@ -1088,8 +1173,33 @@ export default function ChatScreen() {
           ListEmptyComponent={EmptyState}
           ListFooterComponent={isStreaming ? <TypingIndicator /> : null}
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScrollBeginDrag={() => {
+            dragging.current = true;
+            followLatest.current = false;
+          }}
+          onScrollEndDrag={({
+            nativeEvent: { contentOffset, layoutMeasurement, contentSize },
+          }) => {
+            dragging.current = false;
+            followLatest.current =
+              contentSize.height - layoutMeasurement.height - contentOffset.y <=
+              48;
+          }}
+          onScroll={({
+            nativeEvent: { contentOffset, layoutMeasurement, contentSize },
+          }) => {
+            // Intermediate animated offsets must not disable following.
+            if (
+              !dragging.current &&
+              contentSize.height - layoutMeasurement.height - contentOffset.y <=
+                48
+            )
+              followLatest.current = true;
+          }}
           onContentSizeChange={() => {
-            flatListRef.current?.scrollToEnd({ animated: true });
+            if (followLatest.current)
+              flatListRef.current?.scrollToEnd({ animated: true });
           }}
         />
 
@@ -1156,7 +1266,9 @@ export default function ChatScreen() {
               placeholder="Message Iishnitsa..."
               placeholderTextColor={theme.textSecondary}
               value={inputText}
-              onChangeText={setInputText}
+              onChangeText={(text) =>
+                editDraft((draft) => ({ ...draft, text }))
+              }
               multiline
               maxLength={4000}
               editable={!isStreaming}
