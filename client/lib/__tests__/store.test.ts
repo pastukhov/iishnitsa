@@ -878,6 +878,32 @@ describe("useChatStore", () => {
     });
 
     describe("importMCPServersYAML", () => {
+      it.each([
+        "{}",
+        "null",
+        "{name: ' ', url: 'https://test.com'}",
+        "{name: X, url: fail}",
+        "{name: X, url: 'https://test.com', enabled: 1}",
+        "{name: X, url: 'https://test.com', id: 5}",
+        "{name: X, url: 'https://test.com', id: duplicate}",
+      ])("rejects invalid entries atomically: %s", (entry) => {
+        const state = useChatStore.getState();
+        state.addMCPServer({
+          name: "old",
+          url: "https://example.org",
+          enabled: true,
+        });
+        const previous = useChatStore.getState().settings.mcpServers;
+        (AsyncStorage.setItem as jest.Mock).mockClear();
+        expect(() =>
+          state.importMCPServersYAML(
+            `servers: [{name: New, url: 'https://test.com', id: duplicate}, ${entry}]`,
+          ),
+        ).toThrow("Invalid YAML");
+        expect(useChatStore.getState().settings.mcpServers).toBe(previous);
+        expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+      });
+
       it("imports servers from YAML", () => {
         const { importMCPServersYAML } = useChatStore.getState();
         const yaml = `servers:
