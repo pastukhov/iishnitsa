@@ -96,6 +96,7 @@ export interface Settings {
   favoritePromptIds: string[];
   recentPromptIds: string[];
   systemPrompt: string;
+  customBaseUrl?: string;
   providerKeys: Partial<Record<EndpointConfig["providerId"], string>>;
   providerFolderIds: Partial<Record<EndpointConfig["providerId"], string>>;
 }
@@ -717,13 +718,42 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     if (!parsed || !Array.isArray(parsed.servers)) {
       throw new Error("Invalid YAML: expected { servers: [...] }");
     }
+    const ids = new Set<string>();
     const servers: MCPServer[] = parsed.servers.map(
-      (s: { id?: string; name: string; url: string; enabled?: boolean }) => ({
-        id: s.id || generateId(),
-        name: s.name,
-        url: s.url,
-        enabled: s.enabled ?? true,
-      }),
+      (entry: Partial<MCPServer> | null, index: number) => {
+        const error = new Error(
+          `Invalid YAML: invalid server at position ${index + 1}`,
+        );
+        if (
+          typeof entry?.name !== "string" ||
+          !entry.name.trim() ||
+          typeof entry.url !== "string" ||
+          (entry.enabled !== undefined && typeof entry.enabled !== "boolean") ||
+          (entry.id !== undefined &&
+            (typeof entry.id !== "string" || !entry.id.trim()))
+        )
+          throw error;
+        let url: URL;
+        try {
+          url = new URL(entry.url);
+        } catch {
+          throw error;
+        }
+        const id = entry.id?.trim() ?? generateId();
+        if (
+          !["http:", "https:"].includes(url.protocol) ||
+          !url.hostname ||
+          ids.has(id)
+        )
+          throw error;
+        ids.add(id);
+        return {
+          id,
+          name: entry.name.trim(),
+          url: entry.url.trim(),
+          enabled: entry.enabled ?? true,
+        };
+      },
     );
     set((state) => {
       const settings = { ...state.settings, mcpServers: servers };

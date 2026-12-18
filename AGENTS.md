@@ -62,6 +62,8 @@
 
 - `npm test -- --runInBand client/lib/agent/__tests__/memory.test.ts client/lib/__tests__/memory-scope.test.ts`: verify scoped memory, provenance, concurrent storage, migration/backup/rollback and real chat/queue boundaries using fictitious data; included in `check:required`. See `docs/memory-storage.md` for recovery limits.
 
+- `npm test -- --runInBand SettingsScreen.test.tsx store.test.ts` checks MCP imports, provider switching, stale connections and decimal settings. Included in `check:required`.
+
 - `npm test -- --runInBand client/lib/__tests__/skill-registry.test.ts client/lib/__tests__/skill-activation.test.ts client/lib/__tests__/store.test.ts`: verify local SKILL.md validation/budgets, session-bound activation through real chat, revocation and no implicit system/queue/memory promotion. Uses fictitious text and transports; included in `check:required`.
 
 - `npm test -- --runInBand client/lib/agent/__tests__/tool-policy.test.ts client/lib/__tests__/tool-policy-integration.test.ts client/lib/__tests__/tool-dispatch.test.ts client/lib/__tests__/mcp-prompts.test.ts client/lib/__tests__/mcp-replay.test.ts`: verify trusted tool registry, one-shot confirmation, fail-closed built-in/MCP dispatch, direct UI/catalogue paths and replay safety using fake transports. Included in `check:required`.
@@ -85,6 +87,8 @@
 - Use `npm run check:providers:mock` (or `MOCK_PROVIDERS=1`) to run mocked provider checks when CI secrets are unavailable.
 - If you add tests, document how to run them in this file and update scripts accordingly.
 - Be proactive: when checks or validations are feasible, run them instead of asking the user to do so.
+
+- `npm test -- --runInBand release-workflow` verifies one release and APK trigger path, rerun guards and branch cleanup. Included in `check:required`.
 
 ## Commit & Pull Request Guidelines
 
