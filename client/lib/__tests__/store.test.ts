@@ -173,6 +173,12 @@ describe("useChatStore", () => {
   });
 
   describe("deleteChat", () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
     it("removes chat from array", () => {
       const { createNewChat, deleteChat } = useChatStore.getState();
 
@@ -1141,10 +1147,9 @@ describe("useChatStore", () => {
         new Error("Storage error"),
       );
 
-      await useChatStore.getState().loadFromStorage();
-
-      // Should create a new chat as fallback
-      expect(useChatStore.getState().chats.length).toBeGreaterThanOrEqual(1);
+      expect(await useChatStore.getState().loadFromStorage()).toBe(false);
+      expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+      expect(useChatStore.getState().chats).toEqual([]);
     });
 
     it("selects first chat if current chat id is invalid", async () => {

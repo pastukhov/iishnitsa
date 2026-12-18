@@ -4,6 +4,8 @@ import {
   StyleSheet,
   View,
   ActivityIndicator,
+  Button,
+  Text,
   Image,
 } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
@@ -19,6 +21,7 @@ import { queryClient } from "@/lib/query-client";
 import RootStackNavigator from "@/navigation/RootStackNavigator";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { UpdateReadyBanner } from "@/components/UpdateReadyBanner";
+import { useTranslations } from "@/lib/translations";
 import { useChatStore } from "@/lib/store";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing } from "@/constants/theme";
@@ -28,11 +31,18 @@ function AppContent() {
   const loadFromStorage = useChatStore((state) => state.loadFromStorage);
   const themeSetting = useChatStore((state) => state.settings.theme);
   const { theme } = useTheme();
-  const [isHydrated, setIsHydrated] = useState(false);
+  const t = useTranslations();
+  const [hydration, setHydration] = useState<"loading" | "ready" | "failed">(
+    "loading",
+  );
 
   useEffect(() => {
-    loadFromStorage().then(() => setIsHydrated(true));
-  }, [loadFromStorage]);
+    if (hydration === "loading") {
+      loadFromStorage().then((result) =>
+        setHydration(result === false ? "failed" : "ready"),
+      );
+    }
+  }, [loadFromStorage, hydration]);
 
   useEffect(() => {
     registerBackgroundUpdateCheck();
@@ -51,7 +61,7 @@ function AppContent() {
         ? "light"
         : "dark";
 
-  if (!isHydrated) {
+  if (hydration !== "ready") {
     return (
       <View
         style={[
@@ -63,11 +73,18 @@ function AppContent() {
           source={require("../assets/images/icon.png")}
           style={styles.splashIcon}
         />
-        <ActivityIndicator
-          size="large"
-          color={theme.primary}
-          style={styles.splashSpinner}
-        />
+        {hydration === "failed" ? (
+          <>
+            <Text style={{ color: theme.text }}>{t.historyReadFailed}</Text>
+            <Button title={t.retry} onPress={() => setHydration("loading")} />
+          </>
+        ) : (
+          <ActivityIndicator
+            size="large"
+            color={theme.primary}
+            style={styles.splashSpinner}
+          />
+        )}
       </View>
     );
   }

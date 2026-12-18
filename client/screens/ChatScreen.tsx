@@ -395,7 +395,6 @@ export default function ChatScreen() {
     isStreaming,
     setIsStreaming,
     settings,
-    loadFromStorage,
     setChatPromptSelection,
     updateEndpoint,
     deleteMessage,
@@ -519,10 +518,6 @@ export default function ChatScreen() {
     settings.endpoint.providerId,
   ]);
   const memorySummaryEnabled = currentChat?.memorySummaryEnabled ?? true;
-
-  useEffect(() => {
-    loadFromStorage();
-  }, [loadFromStorage]);
 
   useEffect(() => {
     setLastDecision(null);
