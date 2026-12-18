@@ -66,12 +66,21 @@ import {
 } from "@/lib/agent/model-registry";
 import { getProviderConfig, providerRequiresApiKey } from "@/lib/providers";
 
-function canRegenerate(messages: Message[], index: number) {
-  return (
-    messages[index]?.role === "assistant" &&
-    !messages[index].questionDeleted &&
-    messages[index - 1]?.role === "user"
-  );
+function regenerationStart(messages: Message[], index: number) {
+  const answer = messages[index];
+  if (answer?.role !== "assistant" || answer.questionDeleted) return -1;
+  const previous = messages[index - 1];
+  if (previous?.role === "user") return index;
+  // Older clients appended the replay after a separate queued notice.
+  // Only skip that exact marker, never an arbitrary intervening answer.
+  if (
+    previous?.role === "assistant" &&
+    previous.content === queuedNotice &&
+    !previous.questionDeleted &&
+    messages[index - 2]?.role === "user"
+  )
+    return index - 1;
+  return -1;
 }
 
 function MessageBubble({
@@ -866,11 +875,12 @@ export default function ChatScreen() {
       const messageIndex = requestChat.messages.findIndex(
         (m) => m.id === answerId,
       );
-      if (!canRegenerate(requestChat.messages, messageIndex)) return;
-      const history = requestChat.messages.slice(0, messageIndex);
-      const lastUserMsg = history[messageIndex - 1];
+      const start = regenerationStart(requestChat.messages, messageIndex);
+      if (start < 0) return;
+      const history = requestChat.messages.slice(0, start);
+      const lastUserMsg = history[start - 1];
 
-      deleteMessagesFromIndex(messageIndex);
+      deleteMessagesFromIndex(start);
       void runForeground(
         requestChat,
         state.settings,
@@ -1068,7 +1078,7 @@ export default function ChatScreen() {
                 isUser={item.role === "user"}
                 onDelete={() => handleDeleteMessage(item.id)}
                 onRegenerate={
-                  canRegenerate(messages, index)
+                  regenerationStart(messages, index) >= 0
                     ? () => handleRegenerateMessage(item.id)
                     : undefined
                 }

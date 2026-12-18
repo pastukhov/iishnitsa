@@ -326,3 +326,23 @@ it.each(["only question", "after another answer", "after another question"])(
     expect(messages().at(-1)?.content).toBe("orphan");
   },
 );
+
+it("regenerates a legacy replay without resending the queued notice", async () => {
+  const state = useChatStore.getState();
+  await act(async () => {
+    state.addMessage({ role: "user", content: "original" });
+    state.addMessage({
+      role: "assistant",
+      content: "Queued. Will retry when you're back online.",
+    });
+    state.addMessage({ role: "assistant", content: "replayed" });
+  });
+  await act(async () => {
+    screen.root
+      .findByType(FlatList)
+      .props.renderItem({ item: messages()[2], index: 2 })
+      .props.onRegenerate();
+  });
+  expect(runs[0].messages.map((m) => m.content)).toEqual(["original"]);
+  expect(messages().map((m) => m.content)).toEqual(["original", ""]);
+});
