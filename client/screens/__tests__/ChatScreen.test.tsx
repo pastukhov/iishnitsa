@@ -423,3 +423,57 @@ it("does not resurrect a deleted assistant message or change another one", async
   expect(messages()[1].responseStatus).toBeUndefined();
   expect(runs[0].options.signal?.aborted).toBe(true);
 });
+
+it.each(["only question", "after another answer", "after another question"])(
+  "disables regeneration after deleting its question (%s), even from an open menu",
+  async (scenario) => {
+    const state = useChatStore.getState();
+    let question = "";
+    await act(async () => {
+      if (scenario !== "only question")
+        state.addMessage({ role: "user", content: "earlier" });
+      if (scenario === "after another answer")
+        state.addMessage({ role: "assistant", content: "answer" });
+      question = state.addMessage({ role: "user", content: "removed" });
+      state.addMessage({ role: "assistant", content: "orphan" });
+    });
+    const action = () => {
+      const index = messages().length - 1;
+      return screen.root
+        .findByType(FlatList)
+        .props.renderItem({ item: messages()[index], index }).props
+        .onRegenerate;
+    };
+    const stale = action();
+    expect(stale).toBeDefined();
+    await act(async () => {
+      state.deleteMessage(question);
+    });
+    expect(action()).toBeUndefined();
+    await act(async () => {
+      stale();
+    });
+    expect(runs).toHaveLength(0);
+    expect(messages().at(-1)?.content).toBe("orphan");
+  },
+);
+
+it("regenerates a legacy replay without resending the queued notice", async () => {
+  const state = useChatStore.getState();
+  await act(async () => {
+    state.addMessage({ role: "user", content: "original" });
+    state.addMessage({
+      role: "assistant",
+      content: "Queued. Will retry when you're back online.",
+    });
+    state.addMessage({ role: "assistant", content: "replayed" });
+  });
+  await act(async () => {
+    screen.root
+      .findByType(FlatList)
+      .props.renderItem({ item: messages()[2], index: 2 })
+      .props.onRegenerate();
+  });
+  expect(runs[0].messages.map((m) => m.content)).toEqual(["original"]);
+  expect(messages().map((m) => m.content)).toEqual(["original", ""]);
+});

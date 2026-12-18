@@ -20,6 +20,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
 import { Spacing, BorderRadius, Typography } from "@/constants/theme";
 import ChatScreen from "@/screens/ChatScreen";
+import { localDayDifference } from "@/lib/calendar";
 import { useChatStore } from "@/lib/store";
 import type { RootStackParamList } from "@/navigation/RootStackNavigator";
 import { useTranslations } from "@/lib/translations";
@@ -101,8 +102,7 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
     const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    const diffDays = localDayDifference(now, date);
 
     if (diffDays === 0) {
       return date.toLocaleTimeString([], {

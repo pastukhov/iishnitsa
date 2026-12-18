@@ -56,11 +56,15 @@
 
 - `npm test -- --runInBand client/lib/__tests__/local-suggestions.test.ts client/components/__tests__/LocalSuggestionsPanel.test.tsx`: verify mobile-only local opt-in, structured signals, fixed replay/decay, inactive review/promotion, retention, scoped deletion, storage races and real panel actions with fictitious data. Included in `check:required`; the panel is explicitly included in coverage. See `docs/local-suggestions.md`.
 
+- `npm test -- --runInBand history-actions.test.ts ChatScreen.test.tsx` checks undo, calendar labels, deleted questions, titles and safe regeneration. Included in `check:required`.
+
 - `npm test -- --runInBand client/lib/agent/__tests__/text-delegation.test.ts client/lib/agent/__tests__/text-transport.test.ts client/lib/runtime/__tests__/delegation.test.ts client/lib/__tests__/node-portability.test.ts`: verify bounded depth-one text delegation, authority/data isolation, audit, cancellation and real Node portability with fake model streams. Included in `check:required`; see `docs/text-delegation.md` for the trusted host entry and limits.
 
 - `npm test -- --runInBand client/lib/runtime/__tests__ client/lib/__tests__/node-portability.test.ts`: verify the shared runtime, actual Node CLI/mobile parity, cancellation, authenticated session isolation, and injected web/Telegram contracts with fake transports/storage. Included in `check:required`; see `docs/runtime-surfaces.md` for host composition and limits.
 
 - `npm test -- --runInBand client/lib/agent/__tests__/memory.test.ts client/lib/__tests__/memory-scope.test.ts`: verify scoped memory, provenance, concurrent storage, migration/backup/rollback and real chat/queue boundaries using fictitious data; included in `check:required`. See `docs/memory-storage.md` for recovery limits.
+
+- `npm test -- --runInBand SettingsScreen.test.tsx store.test.ts` checks MCP imports, provider switching, stale connections and decimal settings. Included in `check:required`.
 
 - `npm test -- --runInBand client/lib/__tests__/skill-registry.test.ts client/lib/__tests__/skill-activation.test.ts client/lib/__tests__/store.test.ts`: verify local SKILL.md validation/budgets, session-bound activation through real chat, revocation and no implicit system/queue/memory promotion. Uses fictitious text and transports; included in `check:required`.
 
@@ -85,6 +89,8 @@
 - Use `npm run check:providers:mock` (or `MOCK_PROVIDERS=1`) to run mocked provider checks when CI secrets are unavailable.
 - If you add tests, document how to run them in this file and update scripts accordingly.
 - Be proactive: when checks or validations are feasible, run them instead of asking the user to do so.
+
+- `npm test -- --runInBand release-workflow` verifies one release and APK trigger path, rerun guards and branch cleanup. Included in `check:required`.
 
 ## Commit & Pull Request Guidelines
 
