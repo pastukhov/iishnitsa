@@ -83,6 +83,22 @@ function regenerationStart(messages: Message[], index: number) {
   return -1;
 }
 
+function endpointConfigurationError(endpoint: EndpointConfig) {
+  const custom = endpoint.providerId === "custom";
+  if (
+    !(custom
+      ? endpoint.baseUrl.trim()
+      : getProviderConfig(endpoint.providerId).baseUrl)
+  ) {
+    return custom
+      ? "Please configure the Base URL in Settings first."
+      : "Please configure your API endpoint in Settings first.";
+  }
+  if (providerRequiresApiKey(endpoint.providerId) && !endpoint.apiKey?.trim()) {
+    return "Please configure your API key in Settings first.";
+  }
+}
+
 function MessageBubble({
   message,
   isUser,
@@ -98,7 +114,10 @@ function MessageBubble({
   const t = useTranslations();
 
   const handleCopy = async () => {
-    await Clipboard.setStringAsync(message.content);
+    const text =
+      message.content || (message.responseStatus ? t.responseStopped : "");
+    if (!text) return;
+    await Clipboard.setStringAsync(text);
     if (Platform.OS !== "web") {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
@@ -500,25 +519,8 @@ export default function ChatScreen() {
   ]);
   const resolveEndpointForRequest = useCallback(
     async (endpoint: EndpointConfig, isCurrent: () => boolean) => {
-      const requestBaseUrl =
-        endpoint.providerId === "custom"
-          ? endpoint.baseUrl.trim()
-          : getProviderConfig(endpoint.providerId).baseUrl;
-      const requestRequiresApiKey = providerRequiresApiKey(endpoint.providerId);
-      if (!requestBaseUrl) {
-        return {
-          error:
-            endpoint.providerId === "custom"
-              ? "Please configure the Base URL in Settings first."
-              : "Please configure your API endpoint in Settings first.",
-        };
-      }
-
-      if (requestRequiresApiKey && !endpoint.apiKey) {
-        return {
-          error: "Please configure your API key in Settings first.",
-        };
-      }
+      const error = endpointConfigurationError(endpoint);
+      if (error) return { error };
 
       if (endpoint.model) {
         return { endpoint: endpoint };
@@ -798,6 +800,7 @@ export default function ChatScreen() {
           });
         }
       };
+      let currentContent = "";
       try {
         const resolution = await resolveEndpointForRequest(
           requestSettings.endpoint,
@@ -851,7 +854,7 @@ export default function ChatScreen() {
           requestChat.promptSelection === "preset" && requestChat.promptId
             ? getPromptById(requestChat.promptId)?.prompt
             : undefined;
-        let currentContent = "";
+
         await sendChatMessage(
           messages,
           resolution.endpoint,
@@ -907,6 +910,10 @@ export default function ChatScreen() {
           },
         );
       } catch (error: any) {
+        if (currentContent) {
+          finishForeground(run, true);
+          return;
+        }
         updateMessage(
           `Error: ${error?.message || "Failed to get response from AI"}`,
         );
@@ -1014,6 +1021,11 @@ export default function ChatScreen() {
       const history = requestChat.messages.slice(0, start);
       const lastUserMsg = history[start - 1];
 
+      const error = endpointConfigurationError(state.settings.endpoint);
+      if (error) {
+        Alert.alert(error);
+        return;
+      }
       deleteMessagesFromIndex(start);
       void runForeground(
         requestChat,

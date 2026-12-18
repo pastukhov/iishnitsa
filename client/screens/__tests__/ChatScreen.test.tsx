@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import React from "react";
-import { ActionSheetIOS, FlatList, TextInput } from "react-native";
+import * as Clipboard from "expo-clipboard";
+import { Alert, ActionSheetIOS, FlatList, TextInput } from "react-native";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { PromptSelectorModal } from "@/components/PromptSelectorModal";
 import ChatScreen from "../ChatScreen";
@@ -22,7 +23,7 @@ jest.mock("@expo/vector-icons", () => ({ MaterialIcons: () => null }));
 jest.mock("expo-linear-gradient", () => ({
   LinearGradient: ({ children }: React.PropsWithChildren) => children,
 }));
-jest.mock("expo-clipboard", () => ({}));
+jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn() }));
 jest.mock("react-native-markdown-display", () => ({
   __esModule: true,
   default: ({ children }: React.PropsWithChildren) => children,
@@ -630,4 +631,53 @@ it("regenerates a legacy replay without resending the queued notice", async () =
   });
   expect(runs[0].messages.map((m) => m.content)).toEqual(["original"]);
   expect(messages().map((m) => m.content)).toEqual(["original", ""]);
+});
+
+it("copies the visible stopped label when no text arrived", async () => {
+  await ask("First");
+  await press("Stop response");
+  jest
+    .spyOn(ActionSheetIOS, "showActionSheetWithOptions")
+    .mockImplementation((_, choose) => choose(0));
+  await act(async () => {
+    screen.root
+      .findAll((x) => !!x.props.onLongPress)
+      .at(-1)!
+      .props.onLongPress();
+  });
+  expect(Clipboard.setStringAsync).toHaveBeenCalledWith("Response stopped");
+});
+
+it("keeps all later turns when regeneration requires a missing key", async () => {
+  const state = useChatStore.getState();
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  await act(async () => {
+    state.updateEndpoint({ providerId: "openai", apiKey: "" });
+    state.addMessage({ role: "user", content: "first" });
+    state.addMessage({ role: "assistant", content: "answer" });
+    state.addMessage({ role: "user", content: "later" });
+  });
+  const before = messages();
+  await act(async () => {
+    screen.root
+      .findByType(FlatList)
+      .props.renderItem({ item: before[1], index: 1 })
+      .props.onRegenerate();
+  });
+  expect(messages()).toEqual(before);
+  expect(runs).toHaveLength(0);
+  expect(alert).toHaveBeenCalledWith(expect.stringContaining("API key"));
+});
+
+it("preserves partial output as stopped on a network failure", async () => {
+  await ask("Instructions");
+  await act(async () => {
+    runs[0].chunk("Step one");
+    runs[0].fail(new Error("Network request failed"));
+  });
+  expect(messages()[1]).toMatchObject({
+    content: "Step one",
+    responseStatus: "stopped",
+  });
+  expect(useChatStore.getState().isStreaming).toBe(false);
 });
