@@ -248,20 +248,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
-      actions: write
     steps:
-      - name: Trigger release workflow
-        uses: actions/github-script@v7
-        with:
-          script: |
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: "release.yml",
-              ref: "main",
-            });
-            core.info("Triggered release workflow");
-
       - name: Delete merged branch
         uses: actions/github-script@v7
         with:
