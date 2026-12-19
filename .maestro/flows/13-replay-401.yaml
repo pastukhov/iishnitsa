@@ -1,0 +1,24 @@
+appId: com.iishnitsa.app
+name: Permanent authorization failure is not retried (225)
+---
+- runFlow: ../shared/setup.yaml
+- setAirplaneMode: enabled
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E unauthorized
+- extendedWaitUntil:
+    visible: "Queued.*"
+    timeout: 90000
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: ".*E2E unauthorized fixture.*"
+    timeout: 90000
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E after unauthorized
+- assertVisible: "Reply: E2E after unauthorized"
+- stopApp
+- launchApp
+- assertVisible: "Reply: E2E after unauthorized"

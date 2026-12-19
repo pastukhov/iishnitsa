@@ -18,6 +18,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
+    "test:android-e2e:mock": "python3 -m unittest discover -s scripts/android-e2e -p 'test_*.py' -v",
+    "test:android-e2e": "bash scripts/android-e2e/run.sh",
     "prepare": "husky",
     "android": "expo run:android",
     "ios": "expo run:ios",

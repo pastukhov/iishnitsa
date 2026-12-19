@@ -1,0 +1,6 @@
+appId: com.iishnitsa.app
+---
+- tapOn: "Open menu"
+- tapOn: "^New Chat$"
+- tapOn: "Start without prompt"
+- assertVisible: "Message input"

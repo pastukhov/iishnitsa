@@ -48,6 +48,8 @@
 
 ## Testing Guidelines
 
+- `npm run test:android-e2e:mock` verifies the deterministic local OpenAI-compatible fixture. `npm run test:android-e2e` runs the Maestro native Android regression suite on a disposable emulator with a built APK; see `docs/android-e2e.md` for prerequisites, reproduction, and coverage limits. Never run on a personal device.
+
 - `npm test -- --runInBand ChatScreen.test.tsx` checks chat-local drafts, scrolling and late image responses. Included in `check:required`.
 
 - `npm test -- --runInBand client/screens/__tests__/ChatScreen.test.tsx client/lib/__tests__/offline-queue.test.ts client/lib/runtime/__tests__/cancellation.test.ts client/lib/runtime/__tests__/cancellation-trace.test.ts`: verify mobile Stop for send and regenerate, preserved partial history, scope changes, late callbacks, offline replay isolation, and cancellation before or after actual tool dispatch. Included in `check:required`; transports use synthetic data.
