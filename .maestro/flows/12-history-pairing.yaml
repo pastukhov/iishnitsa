@@ -1,0 +1,21 @@
+appId: com.iishnitsa.app
+name: Deleting a question does not regenerate another turn (221)
+---
+- runFlow: ../shared/setup.yaml
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E first
+- assertVisible: "Reply: E2E first"
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E second
+- assertVisible: "Reply: E2E second"
+- longPressOn: "^E2E second$"
+- tapOn: "Delete Message"
+- assertNotVisible: "^E2E second$"
+- longPressOn: "^Reply: E2E second$"
+- assertNotVisible: "^Regenerate$"
+- tapOn: "^Cancel$"
+- assertVisible: "Reply: E2E first"

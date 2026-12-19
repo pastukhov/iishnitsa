@@ -1,0 +1,25 @@
+appId: com.iishnitsa.app
+name: Custom endpoint survives provider switches (222)
+---
+- runFlow: ../shared/setup.yaml
+- tapOn: "Open menu"
+- tapOn: "^Settings$"
+- scrollUntilVisible:
+    element: "^Provider$"
+    direction: DOWN
+- tapOn: "^Provider$"
+- tapOn: "^OpenAI$"
+- tapOn: "^Provider$"
+- scrollUntilVisible:
+    element: "Custom / Self-hosted"
+    direction: DOWN
+- tapOn: "Custom / Self-hosted"
+- assertVisible: "${MOCK_URL_REGEX}"
+- back
+- tapOn: "Select model: .*"
+- tapOn: "^gpt-4o-mini$"
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E provider proof
+- assertVisible: "Reply: E2E provider proof"

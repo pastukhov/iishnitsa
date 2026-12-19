@@ -1,0 +1,6 @@
+appId: com.iishnitsa.app
+---
+- tapOn: "Message input"
+- inputText: "${QUESTION}"
+- hideKeyboard
+- tapOn: "Send message"

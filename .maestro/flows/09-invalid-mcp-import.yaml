@@ -1,0 +1,27 @@
+appId: com.iishnitsa.app
+name: Invalid MCP import preserves existing servers (222)
+---
+- runFlow: ../shared/setup.yaml
+- tapOn: "Open menu"
+- tapOn: "^Settings$"
+- scrollUntilVisible:
+    element: "Enable MCP"
+    direction: DOWN
+- tapOn: "Enable MCP"
+- scrollUntilVisible:
+    element: "Prompts.chat"
+    direction: DOWN
+- assertVisible: "Prompts.chat"
+- scrollUntilVisible:
+    element: "^Import$"
+    direction: UP
+- tapOn: "^Import$"
+- tapOn: "servers:.*"
+- setClipboard: "servers: [{}]"
+- pasteText
+- hideKeyboard
+- tapOn: "^Import$"
+- assertVisible: "^Error$"
+- tapOn: "^OK$"
+- tapOn: "^Cancel$"
+- assertVisible: "Prompts.chat"
