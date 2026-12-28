@@ -87,7 +87,7 @@
 - Use `npm run check:types` and `npm run lint` as additional quality gates.
 - Use `npm run check:providers` to smoke-test provider connectivity (set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `TOGETHER_API_KEY`, `MISTRAL_API_KEY`, `PERPLEXITY_API_KEY`, `YANDEX_API_KEY`, `REPLICATE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `DASHSCOPE_API_KEY`; optional per-provider `*_BASE_URL` overrides and `ANTHROPIC_MODEL`/`PERPLEXITY_MODEL`).
 - Use `npm run check:providers:mock` (or `MOCK_PROVIDERS=1`) to run mocked provider checks when CI secrets are unavailable.
-- `npm run check:codex-gate` verifies the exact-head Codex review and PR trigger regressions with Python 3 and jq installed; included in `npm run check:required` and the PR CI test job.
+- `npm run check:codex-gate` verifies the exact-head Codex review and PR trigger regressions with Python 3 installed and mocked GitHub responses; included in `npm run check:required` and the PR CI test job.
 - If you add tests, document how to run them in this file and update scripts accordingly.
 - Be proactive: when checks or validations are feasible, run them instead of asking the user to do so.
 
