@@ -276,6 +276,15 @@ class ContinuationTests(unittest.TestCase):
         with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', side_effect=[True, False]), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
             self.assertFalse(gate.premerge(self.repo, 10, SHA, BASE, 1, 1, 99))
 
+    def test_clean_review_waits_for_outstanding_threads(self):
+        with patch.object(gate, 'api_pages', return_value=[[comment(GOOD)]]), patch.object(gate, 'no_open_review_threads', side_effect=[False, True]), patch.object(gate.time, 'sleep') as sleep:
+            self.assertEqual(gate.wait(self.repo, 10, SHA, attempts=2), 0)
+            sleep.assert_called_once_with(15)
+
+    def test_later_findings_while_waiting_for_threads_block(self):
+        with patch.object(gate, 'api_pages', side_effect=[[[comment(GOOD)]], [[comment(dict(GOOD, has_any_findings=True))]]]), patch.object(gate, 'no_open_review_threads', return_value=False), patch.object(gate.time, 'sleep'):
+            self.assertEqual(gate.wait(self.repo, 10, SHA, attempts=2), 1)
+
     def test_latest_trusted_comment_status_can_continue_original_ci(self):
         with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=self.trusted_run()):
             self.assertTrue(gate.latest_trusted_success(self.repo, SHA, BASE, own_run='77'))

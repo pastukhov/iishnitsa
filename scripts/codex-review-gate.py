@@ -46,7 +46,7 @@ def status(comments, sha):
 def wait(repo, number, sha, attempts=60):
     endpoint = f'repos/{repo}/issues/{number}/comments?per_page=100'
     print(f'Waiting for Codex on PR #{number}, revision {sha}', flush=True)
-    for _ in range(attempts):
+    for attempt in range(attempts):
         try:
             pages = api_pages(endpoint)
             result = status((item for page in pages for item in page), sha)
@@ -54,12 +54,14 @@ def wait(repo, number, sha, attempts=60):
             print('Unable to read review, retrying.', flush=True)
         else:
             if result == 'passed':
-                print('Codex review completed without unresolved findings.')
-                return 0
+                if no_open_review_threads(repo, number):
+                    print('Codex review completed and all review threads resolved.')
+                    return 0
+                print('Waiting for review threads to be resolved.', flush=True)
             if result == 'blocked':
                 print('::error::Check Codex findings, review status and summary format.')
                 return 1
-        if attempts > 1:
+        if attempt + 1 < attempts:
             time.sleep(15)
     print('::error::No completed Codex review for this revision. Request @codex review on the PR.')
     return 1
