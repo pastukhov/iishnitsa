@@ -1,0 +1,8 @@
+appId: com.iishnitsa.app
+---
+- runScript:
+    file: release.js
+    env:
+      GATE: "${GATE}"
+      CONTROL_URL: "${CONTROL_URL}"
+- assertTrue: "${output.gateReleased}"

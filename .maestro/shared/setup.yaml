@@ -1,0 +1,41 @@
+appId: com.iishnitsa.app
+---
+- setAirplaneMode: disabled
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Start without prompt"
+    timeout: 30000
+- tapOn: "Start without prompt"
+- tapOn: "Open menu"
+- tapOn: "^Settings$"
+- scrollUntilVisible:
+    element: "^Provider$"
+    direction: DOWN
+- tapOn: "^Provider$"
+- scrollUntilVisible:
+    element: "Custom / Self-hosted"
+    direction: DOWN
+- tapOn: "Custom / Self-hosted"
+- scrollUntilVisible:
+    element: "^Base URL$"
+    direction: UP
+- tapOn: "^Base URL$"
+- eraseText: 200
+- inputText: "${MOCK_URL}"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Enable MCP"
+    direction: DOWN
+- tapOn: "Enable MCP"
+- scrollUntilVisible:
+    element: "Enable memory"
+    direction: DOWN
+- tapOn: "Enable memory"
+- back
+- tapOn: "Select model: .*"
+- extendedWaitUntil:
+    visible: "^gpt-4o-mini$"
+    timeout: 30000
+- tapOn: "^gpt-4o-mini$"
+- assertVisible: "Select model: gpt-4o-mini"

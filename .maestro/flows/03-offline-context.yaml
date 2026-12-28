@@ -1,0 +1,29 @@
+appId: com.iishnitsa.app
+name: Replay replaces notice and reconstructs context (220, 225)
+---
+- runFlow: ../shared/setup.yaml
+- setAirplaneMode: enabled
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E offline first
+- extendedWaitUntil:
+    visible: "Queued.*"
+    timeout: 90000
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E offline second
+- assertVisible:
+    text: "Queued.*"
+    index: 1
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: "Reply: E2E offline second"
+    timeout: 90000
+- assertVisible: "Reply: E2E offline first"
+- assertNotVisible: "Queued.*"
+- stopApp
+- launchApp
+- assertVisible: "Reply: E2E offline second"
+- assertNotVisible: "Queued.*"

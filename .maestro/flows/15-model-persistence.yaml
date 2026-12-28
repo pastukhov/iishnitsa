@@ -1,0 +1,20 @@
+appId: com.iishnitsa.app
+name: Selected model survives relaunch (round 2)
+---
+- runFlow: ../shared/setup.yaml
+- tapOn: "Select model: gpt-4o-mini"
+- tapOn: "^gpt-image-1$"
+- assertVisible: "Select model: gpt-image-1"
+- stopApp
+- launchApp
+- assertVisible: "Select model: gpt-image-1"
+- tapOn: "Select model: gpt-image-1"
+- extendedWaitUntil:
+    visible: "^gpt-4o-mini$"
+    timeout: 30000
+- tapOn: "^gpt-4o-mini$"
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E model proof
+- assertVisible: "Reply: E2E model proof"

@@ -1,0 +1,41 @@
+appId: com.iishnitsa.app
+name: Native photo attachment stays in original draft (223)
+---
+- runFlow: ../shared/setup.yaml
+- addMedia:
+    - ../fixtures/photo.png
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E anchor A
+- assertVisible: "Reply: E2E anchor A"
+- tapOn: "Attach image"
+- tapOn: "Photo Library"
+# System picker IDs, not application accessibility labels.
+- tapOn:
+    id: '.*:id/icon_thumbnail'
+    index: 0
+    optional: true
+- runFlow:
+    when:
+      notVisible: "Remove image"
+    commands:
+      - tapOn:
+          text: '(?i).*photo.*taken.*'
+          index: 0
+          optional: true
+- extendedWaitUntil:
+    visible: "Remove image"
+    timeout: 20000
+- runFlow: ../shared/new-chat.yaml
+- assertNotVisible: "Remove image"
+- runFlow:
+    file: ../shared/send.yaml
+    env:
+      QUESTION: E2E anchor B
+- assertVisible: "Reply: E2E anchor B"
+- tapOn: "Open menu"
+- tapOn: "^E2E anchor A$"
+- assertVisible: "Remove image"
+- tapOn: "Remove image"
+- assertNotVisible: "Remove image"

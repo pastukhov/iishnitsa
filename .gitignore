@@ -55,3 +55,7 @@ app-example
 
 # temp files
 tmp/
+
+# Android E2E generated diagnostics
+/android-e2e-results/
+__pycache__/
