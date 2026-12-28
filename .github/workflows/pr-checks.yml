@@ -128,7 +128,9 @@ jobs:
         run: npm ci
 
       - name: Test exact-head Codex review gate
-        run: npm run check:codex-gate
+        run: |
+          npm run check:codex-gate
+          npm run check:release-eligibility
 
       - name: Run tests with coverage
         run: npm test -- --coverage --coverageReporters=text --coverageReporters=lcov
