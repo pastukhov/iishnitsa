@@ -202,7 +202,7 @@ class CIProofTests(unittest.TestCase):
     def test_base_update_never_publishes_success(self):
         pr = self.pr()
         second = dict(pr, number=11)
-        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, pr, {'commit': {'sha': BASE}}, second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', side_effect=[False, True]), patch.object(gate, 'publish') as publish:
+        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, pr, {'commit': {'sha': BASE}}, {'commit': {'sha': BASE}}, second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'await_latest_trusted_success', side_effect=[False, True]), patch.object(gate, 'publish') as publish:
             self.assertEqual(gate.verify_base_update(self.repo, BASE), 0)
             self.assertEqual([x.args[2] for x in publish.call_args_list], ['failure'])
 
@@ -217,7 +217,7 @@ class CIProofTests(unittest.TestCase):
     def test_base_update_continues_after_one_api_error(self):
         first = self.pr()
         second = dict(first, number=11)
-        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, RuntimeError('API'), second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[first, second]]), patch.object(gate, 'ci_passed', return_value=False), patch.object(gate, 'publish') as publish:
+        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, RuntimeError('API'), second, {'commit': {'sha': BASE}}, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[first, second]]), patch.object(gate, 'ci_passed', return_value=False), patch.object(gate, 'publish') as publish:
             self.assertEqual(gate.verify_base_update(self.repo, BASE), 1)
             publish.assert_called_once_with(self.repo, SHA, 'failure', 'Main advanced; exact-base CI required')
 
@@ -299,6 +299,22 @@ class ContinuationTests(unittest.TestCase):
             with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=run), patch.object(gate.time, 'sleep') as sleep:
                 self.assertFalse(gate.await_latest_trusted_success(self.repo, 10, SHA, BASE, 77, attempts=3))
                 sleep.assert_not_called()
+
+    def test_base_invalidator_waits_for_current_ci_gate_without_publishing(self):
+        pr = {'state': 'open', 'number': 10, 'head': {'sha': SHA}, 'base': {'sha': BASE, 'ref': 'main'}}
+        main = {'commit': {'sha': BASE}}
+        running = self.trusted_run(event='workflow_run', status='in_progress', conclusion=None)
+        completed = self.trusted_run(event='workflow_run')
+        with patch.object(gate, 'api_pages', side_effect=[[[pr]], [[self.native_status()]], [[self.native_status()]]]), patch.object(gate, 'api_json', side_effect=[main, pr, main, running, completed]), patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate.time, 'sleep') as sleep, patch.object(gate, 'publish') as publish:
+            self.assertEqual(gate.verify_base_update(self.repo, BASE), 0)
+            sleep.assert_called_once_with(2)
+            publish.assert_not_called()
+
+    def test_base_invalidator_rejects_failed_or_changed_running_proof(self):
+        running = self.trusted_run(event='workflow_run', status='in_progress', conclusion=None)
+        for later in (self.trusted_run(event='workflow_run', conclusion='failure'), self.trusted_run(event='workflow_run', head_sha=SHA)):
+            with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', side_effect=[running, later]), patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate.time, 'sleep'):
+                self.assertFalse(gate.await_latest_trusted_success(self.repo, 10, SHA, BASE, None, attempts=2, base_invalidator=True))
 
     def test_latest_trusted_comment_status_can_continue_original_ci(self):
         with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=self.trusted_run()):

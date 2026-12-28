@@ -199,7 +199,7 @@ GATE_PATH = '.github/workflows/codex-merge-gate.yml'
 GATE_NAME = 'Trusted Codex review and auto-merge'
 
 
-def native_status_result(repo, sha, base, own_run=None):
+def native_status_result(repo, sha, base, own_run=None, base_invalidator=False):
     statuses = [item for page in api_pages(f'repos/{repo}/commits/{sha}/statuses?per_page=100')
                 for item in page if item.get('context') == CONTEXT]
     if not statuses:
@@ -218,9 +218,10 @@ def native_status_result(repo, sha, base, own_run=None):
             or (run.get('repository') or {}).get('full_name', '').lower() != repo.lower()
             or (run.get('head_repository') or {}).get('full_name', '').lower() != repo.lower()):
         return 'blocked'
-    if run.get('event') == 'issue_comment' and run.get('status') == 'in_progress':
-        # A concurrent authentic comment gate can publish status before its
-        # workflow completes. Wait boundedly, never treat pending as green.
+    if run.get('status') == 'in_progress' and (run.get('event') == 'issue_comment' or base_invalidator):
+        # An authentic concurrent gate can publish status before completing.
+        # Only the main invalidator may additionally wait for a CI gate.
+        # This is not green proof and never creates a merge candidate.
         return 'waiting'
     if last.get('state') == 'success' and ((run.get('status') == 'completed' and run.get('conclusion') == 'success')
             or (str(run['id']) == str(own_run) and run.get('status') == 'in_progress')):
@@ -232,15 +233,17 @@ def latest_trusted_success(repo, sha, base, own_run=None):
     return native_status_result(repo, sha, base, own_run) == 'passed'
 
 
-def await_latest_trusted_success(repo, number, sha, base, own_run, attempts=15):
-    # Retry only an authenticated, current-base comment run still completing.
+def await_latest_trusted_success(repo, number, sha, base, own_run, attempts=15, base_invalidator=False):
+    # Retry only an authenticated current-base eligible run still completing.
     # New review findings, unresolved threads, moved base/head or untrusted
     # status immediately block; the caller checks exact CI again afterward.
     for attempt in range(attempts):
         if not (current_head(repo, number, sha, base) and review_clean(repo, number, sha)
                 and no_open_review_threads(repo, number)):
             return False
-        proof = native_status_result(repo, sha, base, own_run)
+        if base_invalidator and not ci_passed(repo, number, sha, base):
+            return False
+        proof = native_status_result(repo, sha, base, own_run, base_invalidator=base_invalidator)
         if proof == 'passed':
             return True
         if proof != 'waiting':
@@ -405,7 +408,10 @@ def verify_base_update(repo, base):
                 continue
             if not (ci_passed(repo, number, sha, base) and review_clean(repo, number, sha)
                     and no_open_review_threads(repo, number)
-                    and latest_trusted_success(repo, sha, base)):
+                    and await_latest_trusted_success(repo, number, sha, base, None, base_invalidator=True)):
+                # During bounded waiting, a newer trusted push may supersede us.
+                if api_json(f'repos/{repo}/branches/main')['commit']['sha'] != base:
+                    return 1
                 publish(repo, sha, 'failure', 'Main advanced; exact-base CI required')
         except Exception as exc:
             # One PR's API failure must not stop revalidating all other heads.
