@@ -128,7 +128,7 @@ jobs:
         run: npm ci
 
       - name: Test exact-head Codex review gate
-        run: python3 tools/test_codex_review.py
+        run: npm run check:codex-gate
 
       - name: Run tests with coverage
         run: npm test -- --coverage --coverageReporters=text --coverageReporters=lcov
