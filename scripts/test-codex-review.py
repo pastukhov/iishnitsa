@@ -273,7 +273,7 @@ class ContinuationTests(unittest.TestCase):
     def test_ci_run_changed_after_status_recheck_cannot_arm(self):
         pr = {'draft': False, 'auto_merge': None, 'head': {'repo': {'full_name': self.repo}}}
         run = {'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
-        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', side_effect=[True, False]), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', side_effect=[True, False]), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'await_latest_trusted_success', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
             self.assertFalse(gate.premerge(self.repo, 10, SHA, BASE, 1, 1, 99))
 
     def test_clean_review_waits_for_outstanding_threads(self):
@@ -285,13 +285,28 @@ class ContinuationTests(unittest.TestCase):
         with patch.object(gate, 'api_pages', side_effect=[[[comment(GOOD)]], [[comment(dict(GOOD, has_any_findings=True))]]]), patch.object(gate, 'no_open_review_threads', return_value=False), patch.object(gate.time, 'sleep'):
             self.assertEqual(gate.wait(self.repo, 10, SHA, attempts=2), 1)
 
+    def test_authentic_running_comment_waits_then_completes(self):
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', side_effect=[self.trusted_run(status='in_progress', conclusion=None), self.trusted_run()]), patch.object(gate.time, 'sleep') as sleep:
+            self.assertTrue(gate.await_latest_trusted_success(self.repo, 10, SHA, BASE, 77, attempts=2))
+            sleep.assert_called_once_with(2)
+
+    def test_pending_comment_wait_does_not_override_new_findings(self):
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'review_clean', side_effect=[True, False]), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'api_pages', return_value=[[self.native_status(state='pending')]]), patch.object(gate, 'api_json', return_value=self.trusted_run(status='in_progress', conclusion=None)), patch.object(gate.time, 'sleep'):
+            self.assertFalse(gate.await_latest_trusted_success(self.repo, 10, SHA, BASE, 77, attempts=2))
+
+    def test_unrelated_or_failed_status_never_retries(self):
+        for run in (self.trusted_run(path='.github/workflows/other.yml', status='in_progress'), self.trusted_run(status='completed', conclusion='failure')):
+            with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=run), patch.object(gate.time, 'sleep') as sleep:
+                self.assertFalse(gate.await_latest_trusted_success(self.repo, 10, SHA, BASE, 77, attempts=3))
+                sleep.assert_not_called()
+
     def test_latest_trusted_comment_status_can_continue_original_ci(self):
         with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=self.trusted_run()):
             self.assertTrue(gate.latest_trusted_success(self.repo, SHA, BASE, own_run='77'))
 
     def test_latest_failure_pending_spoof_or_unrelated_workflow_cannot_pass(self):
         for later in (self.native_status(id=43, state='failure'), self.native_status(id=43, state='pending'), self.native_status(id=43, creator={'id': 1}), self.native_status(id=43, target_url='https://example.com/99')):
-            with patch.object(gate, 'api_pages', return_value=[[self.native_status(), later]]):
+            with patch.object(gate, 'api_pages', return_value=[[self.native_status(), later]]), patch.object(gate, 'api_json', return_value=self.trusted_run(status='in_progress', conclusion=None)):
                 self.assertFalse(gate.latest_trusted_success(self.repo, SHA, BASE))
         for run in (self.trusted_run(event='push'), self.trusted_run(path='.github/workflows/unrelated.yml'), self.trusted_run(head_sha=SHA), self.trusted_run(conclusion='failure')):
             with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=run):
@@ -305,7 +320,7 @@ class ContinuationTests(unittest.TestCase):
     def test_later_review_change_blocks_premerge(self):
         pr = {'draft': False, 'auto_merge': None, 'head': {'repo': {'full_name': self.repo}}}
         run = {'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
-        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', side_effect=[True, False]), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', side_effect=[True, False]), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'await_latest_trusted_success', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
             self.assertFalse(gate.premerge(self.repo, 10, SHA, BASE, 1, 1, 99))
 
     def test_unresolved_inline_thread_blocks_premerge(self):

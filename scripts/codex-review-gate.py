@@ -199,27 +199,55 @@ GATE_PATH = '.github/workflows/codex-merge-gate.yml'
 GATE_NAME = 'Trusted Codex review and auto-merge'
 
 
-def latest_trusted_success(repo, sha, base, own_run=None):
+def native_status_result(repo, sha, base, own_run=None):
     statuses = [item for page in api_pages(f'repos/{repo}/commits/{sha}/statuses?per_page=100')
                 for item in page if item.get('context') == CONTEXT]
     if not statuses:
-        return False
+        return 'blocked'
     last = max(statuses, key=lambda item: item['id'])
     user = last.get('creator') or {}
-    if last.get('state') != 'success' or user.get('id') != 41898282 or user.get('type') != 'Bot':
-        return False
+    if last.get('state') not in ('success', 'pending') or user.get('id') != 41898282 or user.get('type') != 'Bot':
+        return 'blocked'
     match = re.fullmatch(r'https://github\.com/' + re.escape(repo) + r'/actions/runs/(\d+)', last.get('target_url') or '')
     if not match:
-        return False
+        return 'blocked'
     run = api_json(f'repos/{repo}/actions/runs/{match[1]}')
     if (run.get('id') != int(match[1]) or run.get('path') != GATE_PATH or run.get('name') != GATE_NAME
             or run.get('event') not in ('workflow_run', 'issue_comment')
             or run.get('head_sha') != base or run.get('head_branch') != 'main'
             or (run.get('repository') or {}).get('full_name', '').lower() != repo.lower()
             or (run.get('head_repository') or {}).get('full_name', '').lower() != repo.lower()):
-        return False
-    return ((run.get('status') == 'completed' and run.get('conclusion') == 'success')
-            or (str(run['id']) == str(own_run) and run.get('status') == 'in_progress'))
+        return 'blocked'
+    if run.get('event') == 'issue_comment' and run.get('status') == 'in_progress':
+        # A concurrent authentic comment gate can publish status before its
+        # workflow completes. Wait boundedly, never treat pending as green.
+        return 'waiting'
+    if last.get('state') == 'success' and ((run.get('status') == 'completed' and run.get('conclusion') == 'success')
+            or (str(run['id']) == str(own_run) and run.get('status') == 'in_progress')):
+        return 'passed'
+    return 'blocked'
+
+
+def latest_trusted_success(repo, sha, base, own_run=None):
+    return native_status_result(repo, sha, base, own_run) == 'passed'
+
+
+def await_latest_trusted_success(repo, number, sha, base, own_run, attempts=15):
+    # Retry only an authenticated, current-base comment run still completing.
+    # New review findings, unresolved threads, moved base/head or untrusted
+    # status immediately block; the caller checks exact CI again afterward.
+    for attempt in range(attempts):
+        if not (current_head(repo, number, sha, base) and review_clean(repo, number, sha)
+                and no_open_review_threads(repo, number)):
+            return False
+        proof = native_status_result(repo, sha, base, own_run)
+        if proof == 'passed':
+            return True
+        if proof != 'waiting':
+            return False
+        if attempt + 1 < attempts:
+            time.sleep(2)
+    return False
 
 
 def review_clean(repo, number, sha):
@@ -270,7 +298,7 @@ def premerge(repo, number, sha, base, run_id, attempt, own_run):
         return False
     if not review_clean(repo, number, sha) or not no_open_review_threads(repo, number):
         return False
-    if not latest_trusted_success(repo, sha, base, own_run):
+    if not await_latest_trusted_success(repo, number, sha, base, own_run):
         return False
     # Last-moment read catches review changes during CI/status API checks.
     return (current_head(repo, number, sha, base)
