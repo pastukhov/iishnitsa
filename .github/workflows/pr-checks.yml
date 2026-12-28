@@ -3,6 +3,7 @@ name: PR Checks
 on:
   push:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
     branches:
       - main
   workflow_dispatch:
@@ -126,6 +127,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test exact-head Codex review gate
+        run: |
+          npm run check:codex-gate
+          npm run check:release-eligibility
+
       - name: Run tests with coverage
         run: npm test -- --coverage --coverageReporters=text --coverageReporters=lcov
 
@@ -185,7 +191,7 @@ jobs:
       - providers-mock
       - test
       - commitlint
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() && github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       pull-requests: write
     steps:

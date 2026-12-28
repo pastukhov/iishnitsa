@@ -23,12 +23,20 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GH_TOKEN }}
 
+      - name: Determine release eligibility
+        id: eligibility
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
+        run: python3 scripts/release-eligibility.py
+
       - name: Setup Node
+        if: steps.eligibility.outputs.release == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
       - name: Compute next version
+        if: steps.eligibility.outputs.release == 'true'
         id: version
         run: |
           git fetch --tags --force
