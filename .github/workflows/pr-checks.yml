@@ -3,7 +3,7 @@ name: PR Checks
 on:
   push:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
     branches:
       - main
   workflow_dispatch:

@@ -22,10 +22,10 @@ def evaluate(*comments):
 
 
 class CodexReviewTests(unittest.TestCase):
-    def test_ready_for_review_restarts_pr_checks(self):
+    def test_ready_or_retarget_restarts_pr_checks(self):
         workflow = GATE.parent / "workflows/pr-checks.yml"
         self.assertRegex(workflow.read_text(),
-                         r"(?m)^  pull_request:\n    types: \[.*ready_for_review.*\]")
+                         r"(?m)^  pull_request:\n    types: \[.*ready_for_review.*, edited.*\]")
 
     def test_exact_clean(self):
         self.assertEqual(evaluate(summary()), "clean")
