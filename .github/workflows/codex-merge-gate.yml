@@ -82,6 +82,8 @@ jobs:
           set -euo pipefail
           eligible=$(gh api "repos/$GH_REPO/pulls/$PR" | jq '
             .state == "open" and .draft == false and .base.ref == "main" and
+            .user.type == "User" and (.user.login | type == "string" and length > 0) and
+            (.head.ref | type == "string" and length > 0 and (startswith("dependabot/") | not)) and
             .head.repo.full_name == .base.repo.full_name and
             .head.sha == env.HEAD_SHA and .base.sha == env.BASE_SHA and .auto_merge == null')
           if [[ "$eligible" == "true" ]] && [[ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" == "$BASE_SHA" ]]; then

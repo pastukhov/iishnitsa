@@ -282,6 +282,16 @@ def no_open_review_threads(repo, number):
         cursor = page['endCursor']
 
 
+def human_enrollment(pr):
+    # Dependency updates remain visible and fully checked, but automated
+    # author/Dependabot-branch enrollment is off until explicitly approved.
+    user = pr.get('user') or {}
+    branch = (pr.get('head') or {}).get('ref')
+    return (user.get('type') == 'User' and isinstance(user.get('login'), str)
+            and bool(user['login']) and isinstance(branch, str) and bool(branch)
+            and not branch.startswith('dependabot/'))
+
+
 def premerge(repo, number, sha, base, run_id, attempt, own_run):
     # The privileged job is still entered ONLY from a successful same-repo
     # PR workflow_run, and executes this read-only verification from main.
@@ -289,7 +299,7 @@ def premerge(repo, number, sha, base, run_id, attempt, own_run):
         return False
     pr = api_json(f'repos/{repo}/pulls/{number}')
     run = api_json(f'repos/{repo}/actions/runs/{run_id}')
-    if (pr.get('draft') or pr.get('auto_merge') is not None
+    if (not human_enrollment(pr) or pr.get('draft') or pr.get('auto_merge') is not None
             or (pr.get('head', {}).get('repo') or {}).get('full_name', '').lower() != repo.lower()
             or not association(run, repo, pr, sha, base)
             or run.get('status') != 'completed' or run.get('conclusion') != 'success'

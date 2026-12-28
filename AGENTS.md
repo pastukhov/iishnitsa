@@ -99,7 +99,7 @@
 - Commit messages must follow Conventional Commits (e.g., `feat: add mcp checks`, `chore(ci): update workflows`).
 - Keep commit subjects short and descriptive.
 - Branch names should be two words describing the change, joined with a hyphen (e.g., `mcp-collections`).
-- PRs are auto-created from branch pushes and auto-merged when required checks are green.
+- Human PRs are eligible for auto-merge only with all strict required checks and a clean exact-head Codex review. Bot PRs and Dependabot branches remain visible and receive all checks, but are never automatically enrolled without explicit future approval of an APK-producing dependency policy.
 - Open PRs proactively after pushing changes; do not ask the user to open PRs for you.
 - Apply branch protection from `branch-protection.json` via `scripts/apply-branch-protection.js` when updating review requirements.
 - Protect `main`: require all workflow status checks to pass before merging.
