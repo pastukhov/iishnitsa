@@ -63,22 +63,4 @@ jobs:
               core.info(`Found existing PR #${pullRequest.number}`);
             }
 
-            try {
-              await github.graphql(
-                `
-                  mutation EnableAutoMerge($pullRequestId: ID!) {
-                    enablePullRequestAutoMerge(
-                      input: { pullRequestId: $pullRequestId, mergeMethod: SQUASH }
-                    ) {
-                      pullRequest {
-                        number
-                      }
-                    }
-                  }
-                `,
-                { pullRequestId: pullRequest.node_id },
-              );
-              core.info("Enabled auto-merge (squash).");
-            } catch (error) {
-              core.warning(`Auto-merge not enabled: ${error.message}`);
-            }
+            // Merge is armed only by the trusted exact-head Codex gate.

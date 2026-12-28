@@ -126,6 +126,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test exact-head Codex review gate
+        run: python3 tools/test_codex_review.py
+
       - name: Run tests with coverage
         run: npm test -- --coverage --coverageReporters=text --coverageReporters=lcov
 
@@ -185,7 +188,7 @@ jobs:
       - providers-mock
       - test
       - commitlint
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() && github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       pull-requests: write
     steps:

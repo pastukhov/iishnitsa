@@ -2,17 +2,54 @@
   "required_status_checks": {
     "strict": true,
     "checks": [
-      { "context": "base-up-to-date", "app_id": 15368 },
-      { "context": "lint", "app_id": 15368 },
-      { "context": "typecheck", "app_id": 15368 },
-      { "context": "format", "app_id": 15368 },
-      { "context": "providers-mock", "app_id": 15368 },
-      { "context": "test", "app_id": 15368 },
-      { "context": "commitlint", "app_id": 15368 },
-      { "context": "codecov/patch", "app_id": null },
-      { "context": "CodeQL", "app_id": null },
-      { "context": "Analyze (javascript-typescript)", "app_id": null },
-      { "context": "Analyze (actions)", "app_id": null }
+      {
+        "context": "base-up-to-date",
+        "app_id": 15368
+      },
+      {
+        "context": "lint",
+        "app_id": 15368
+      },
+      {
+        "context": "typecheck",
+        "app_id": 15368
+      },
+      {
+        "context": "format",
+        "app_id": 15368
+      },
+      {
+        "context": "providers-mock",
+        "app_id": 15368
+      },
+      {
+        "context": "test",
+        "app_id": 15368
+      },
+      {
+        "context": "commitlint",
+        "app_id": 15368
+      },
+      {
+        "context": "codecov/patch",
+        "app_id": 254
+      },
+      {
+        "context": "CodeQL",
+        "app_id": 57789
+      },
+      {
+        "context": "Analyze (javascript-typescript)",
+        "app_id": 15368
+      },
+      {
+        "context": "Analyze (actions)",
+        "app_id": 15368
+      },
+      {
+        "context": "Codex review",
+        "app_id": 15368
+      }
     ]
   },
   "enforce_admins": true,
