@@ -21,7 +21,7 @@ jobs:
     if: github.event_name == 'push' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') || (github.event.issue.pull_request && github.event.comment.user.id == 199175422 && github.event.comment.user.type == 'Bot')
     # Untrusted issue comments and non-PR runs cannot cancel a valid check.
     concurrency:
-      group: trusted-codex-review-${{ github.event.workflow_run.pull_requests[0].number || github.event.issue.number || (github.event_name == 'push' && 'base-update') || github.run_id }}
+      group: trusted-codex-review-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.issue.number || (github.event_name == 'push' && 'base-update') || github.run_id }}
       cancel-in-progress: true
     outputs:
       pr: ${{ steps.proof.outputs.pr }}
@@ -63,6 +63,12 @@ jobs:
       pull-requests: read
     steps:
       # This job has write access. Never check out or run code from the PR.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/codex-review-gate.py
+          sparse-checkout-cone-mode: false
       - name: Enable GitHub auto-merge under the main branch rules
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -70,6 +76,8 @@ jobs:
           PR: ${{ needs.review.outputs.pr }}
           HEAD_SHA: ${{ needs.review.outputs.head }}
           BASE_SHA: ${{ needs.review.outputs.base }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
           eligible=$(gh api "repos/$GH_REPO/pulls/$PR" | jq '
@@ -90,18 +98,8 @@ jobs:
                 [.required_status_checks.checks[] | select(.app_id == 15368).context] == []) and
               any(.required_status_checks.checks[]; .context == "codecov/patch" and .app_id == 254) and
               any(.required_status_checks.checks[]; .context == "CodeQL" and .app_id == 57789)' >/dev/null
-            # New events only refresh status. This job retains the original
-            # successful same-repository CI event scope, and must see its own
-            # latest exact-head success from the GitHub Actions bot.
-            gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/statuses?per_page=100" | jq -ser --arg run "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" '
-              [.[][] | select(.context == "Codex review")] | max_by(.id)
-              | .state == "success" and .creator.id == 41898282 and .creator.type == "Bot" and .target_url == $run' >/dev/null
-            gh api --paginate "repos/$GH_REPO/issues/$PR/comments?per_page=100" | jq -ser --arg sha "$HEAD_SHA" '
-              [.[][] | select(.user.id == 199175422 and .user.type == "Bot")
-               | select(.body | startswith("<!-- codex-pull-request-review-summary -->"))]
-              | if length != 1 then false else
-                  (.[0].body | split("\n")[1] | ltrimstr("<!-- codex-review-state:v1 ") | rtrimstr(" -->") | fromjson | .code_review)
-                  | .commit_sha == $sha and .status == "completed" and .has_any_findings == false and .has_unresolved_findings == false
-                end' >/dev/null
+            # Re-read native status, original CI, current base and genuine
+            # review immediately before the existing protected merge request.
+            GATE_MODE=premerge python3 scripts/codex-review-gate.py
             gh pr merge "$PR" --repo "$GH_REPO" --auto --squash --match-head-commit "$HEAD_SHA"
           fi

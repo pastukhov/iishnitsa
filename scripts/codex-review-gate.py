@@ -150,7 +150,7 @@ def resolve_run_pr(repo, run, base):
 
 
 
-def ci_passed(repo, number, sha, base):
+def ci_passed(repo, number, sha, base, expected_run=None):
     # Check all required workflows on this exact PR head/base, including the
     # latest rerun and every expected job (workflow success can mask skips).
     pr = api_json(f'repos/{repo}/pulls/{number}')
@@ -169,6 +169,8 @@ def ci_passed(repo, number, sha, base):
         if not runs:
             return False
         run = max(runs, key=lambda r: (r['id'], r.get('run_attempt', 0)))
+        if expected_run is not None and (run['id'], run.get('run_attempt', 0)) != expected_run:
+            return False
         if run.get('status') != 'completed' or run.get('conclusion') != 'success':
             return False
         jobs = [j for page in api_pages(
@@ -189,6 +191,90 @@ def current_head(repo, number, sha, base):
             and pr['head']['sha'] == sha
             and pr['base']['sha'] == base
             and pr['base']['ref'] == 'main')
+
+
+GATE_PATH = '.github/workflows/codex-merge-gate.yml'
+GATE_NAME = 'Trusted Codex review and auto-merge'
+
+
+def latest_trusted_success(repo, sha, base, own_run=None):
+    statuses = [item for page in api_pages(f'repos/{repo}/commits/{sha}/statuses?per_page=100')
+                for item in page if item.get('context') == CONTEXT]
+    if not statuses:
+        return False
+    last = max(statuses, key=lambda item: item['id'])
+    user = last.get('creator') or {}
+    if last.get('state') != 'success' or user.get('id') != 41898282 or user.get('type') != 'Bot':
+        return False
+    match = re.fullmatch(r'https://github\.com/' + re.escape(repo) + r'/actions/runs/(\d+)', last.get('target_url') or '')
+    if not match:
+        return False
+    run = api_json(f'repos/{repo}/actions/runs/{match[1]}')
+    if (run.get('id') != int(match[1]) or run.get('path') != GATE_PATH or run.get('name') != GATE_NAME
+            or run.get('event') not in ('workflow_run', 'issue_comment')
+            or run.get('head_sha') != base or run.get('head_branch') != 'main'
+            or (run.get('repository') or {}).get('full_name', '').lower() != repo.lower()
+            or (run.get('head_repository') or {}).get('full_name', '').lower() != repo.lower()):
+        return False
+    return ((run.get('status') == 'completed' and run.get('conclusion') == 'success')
+            or (str(run['id']) == str(own_run) and run.get('status') == 'in_progress'))
+
+
+def review_clean(repo, number, sha):
+    pages = api_pages(f'repos/{repo}/issues/{number}/comments?per_page=100')
+    return status((item for page in pages for item in page), sha) == 'passed'
+
+
+def no_open_review_threads(repo, number):
+    owner, name = repo.split('/', 1)
+    cursor = None
+    query = ('query($owner:String!,$name:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$name) '
+             '{ pullRequest(number:$number) { reviewThreads(first:100, after:$cursor) '
+             '{ nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }')
+    while True:
+        cmd = ['gh', 'api', 'graphql', '-f', f'query={query}', '-f', f'owner={owner}', '-f', f'name={name}', '-F', f'number={number}']
+        if cursor is not None:
+            cmd += ['-f', f'cursor={cursor}']
+        response = json.loads(subprocess.check_output(cmd, timeout=30))
+        if response.get('errors'):
+            return False
+        threads = response['data']['repository']['pullRequest']['reviewThreads']
+        if any(node.get('isResolved') is not True for node in threads['nodes']):
+            return False
+        page = threads['pageInfo']
+        if not page['hasNextPage']:
+            return True
+        if not page['endCursor'] or page['endCursor'] == cursor:
+            return False
+        cursor = page['endCursor']
+
+
+def premerge(repo, number, sha, base, run_id, attempt, own_run):
+    # The privileged job is still entered ONLY from a successful same-repo
+    # PR workflow_run, and executes this read-only verification from main.
+    if not current_head(repo, number, sha, base):
+        return False
+    pr = api_json(f'repos/{repo}/pulls/{number}')
+    run = api_json(f'repos/{repo}/actions/runs/{run_id}')
+    if (pr.get('draft') or pr.get('auto_merge') is not None
+            or (pr.get('head', {}).get('repo') or {}).get('full_name', '').lower() != repo.lower()
+            or not association(run, repo, pr, sha, base)
+            or run.get('status') != 'completed' or run.get('conclusion') != 'success'
+            or run.get('run_attempt') != attempt):
+        return False
+    # The latest matching CI and exact GitHub status may be refreshed by a
+    # separate trusted issue_comment run. Never accept push invalidator green.
+    if not ci_passed(repo, number, sha, base, expected_run=(run_id, attempt)):
+        return False
+    if not review_clean(repo, number, sha) or not no_open_review_threads(repo, number):
+        return False
+    if not latest_trusted_success(repo, sha, base, own_run):
+        return False
+    # Last-moment read catches review changes during CI/status API checks.
+    return (current_head(repo, number, sha, base)
+            and ci_passed(repo, number, sha, base, expected_run=(run_id, attempt))
+            and review_clean(repo, number, sha) and no_open_review_threads(repo, number)
+            and latest_trusted_success(repo, sha, base, own_run))
 
 
 def publish(repo, sha, state, description):
@@ -224,7 +310,7 @@ def verify(repo, number, sha, base, attempts=60):
         if not ci_passed(repo, number, sha, base):
             publish(repo, sha, 'failure', 'Required exact-head CI changed')
             return 1
-        if wait(repo, number, sha, attempts=1) != 0:
+        if wait(repo, number, sha, attempts=1) != 0 or not no_open_review_threads(repo, number):
             publish(repo, sha, 'failure', 'Codex review changed after CI')
             return 1
         publish(repo, sha, 'success', 'Clean Codex review and exact-head CI')
@@ -248,10 +334,7 @@ def verify_summary_change(repo, number, base):
     pr = api_json(f'repos/{repo}/pulls/{number}')
     if pr['state'] != 'open' or pr['base']['ref'] != 'main' or pr['base']['sha'] != base:
         return 1
-    result = verify(repo, number, pr['head']['sha'], base)
-    if result == 0:
-        emit_candidate(repo, number, pr['head']['sha'], base)
-    return result
+    return verify(repo, number, pr['head']['sha'], base)
 
 
 def verify_ci_completion(repo, run_id, base):
@@ -262,7 +345,8 @@ def verify_ci_completion(repo, run_id, base):
     if pr is None:
         return 1
     result = verify(repo, pr['number'], pr['head']['sha'], base)
-    if result == 0:
+    if (result == 0 and run.get('status') == 'completed' and run.get('conclusion') == 'success'
+            and association(run, repo, pr, pr['head']['sha'], base)):
         emit_candidate(repo, pr['number'], pr['head']['sha'], base)
     return result
 
@@ -289,8 +373,10 @@ def verify_base_update(repo, base):
             if pr['base']['sha'] != base:
                 publish(repo, sha, 'failure', 'Main advanced; exact-base CI required')
                 continue
-            # verify republishes pending/failure when the proof is not available.
-            verify(repo, number, sha, base, attempts=1)
+            if not (ci_passed(repo, number, sha, base) and review_clean(repo, number, sha)
+                    and no_open_review_threads(repo, number)
+                    and latest_trusted_success(repo, sha, base)):
+                publish(repo, sha, 'failure', 'Main advanced; exact-base CI required')
         except Exception as exc:
             # One PR's API failure must not stop revalidating all other heads.
             print(f'::error::Unable to revalidate PR: {type(exc).__name__}')
@@ -299,6 +385,11 @@ def verify_base_update(repo, base):
 
 
 if __name__ == '__main__':
+    if os.getenv('GATE_MODE') == 'premerge':
+        raise SystemExit(0 if premerge(os.environ['GH_REPO'], int(os.environ['PR']),
+                                       os.environ['HEAD_SHA'], os.environ['BASE_SHA'],
+                                       int(os.environ['CI_RUN_ID']), int(os.environ['CI_RUN_ATTEMPT']),
+                                       os.environ['GITHUB_RUN_ID']) else 1)
     repo, base = os.environ['GITHUB_REPOSITORY'], os.environ['PR_BASE']
     if os.environ.get('GITHUB_EVENT_NAME') == 'issue_comment':
         raise SystemExit(verify_summary_change(repo, int(os.environ['PR_NUMBER']), base))

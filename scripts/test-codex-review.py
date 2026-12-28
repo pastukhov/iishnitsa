@@ -24,6 +24,9 @@ class ReviewGateTests(unittest.TestCase):
         mocked = patch.object(gate, 'ci_passed', return_value=True)
         self.ci = mocked.start()
         self.addCleanup(mocked.stop)
+        threads = patch.object(gate, 'no_open_review_threads', return_value=True)
+        threads.start()
+        self.addCleanup(threads.stop)
 
     def test_ready_or_retarget_restarts_pr_checks(self):
         workflow = Path(__file__).resolve().parents[1] / '.github/workflows/pr-checks.yml'
@@ -43,8 +46,7 @@ class ReviewGateTests(unittest.TestCase):
                           "github.event.workflow_run.head_repository.full_name == github.repository",
                           "needs.review.outputs.head == github.event.workflow_run.head_sha"):
             self.assertIn(condition, merge_job)
-        self.assertIn(".creator.id == 41898282", merge_job)
-        self.assertIn(".has_unresolved_findings == false", merge_job)
+        self.assertIn("GATE_MODE=premerge python3 scripts/codex-review-gate.py", merge_job)
 
     def test_exact_clean_review_only(self):
         self.assertEqual(gate.status([comment(GOOD)], SHA), 'passed')
@@ -197,13 +199,12 @@ class CIProofTests(unittest.TestCase):
             self.assertEqual(gate.verify_ci_completion(self.repo, 1, BASE), 0)
             verify.assert_called_once_with(self.repo, self.number, new_sha, BASE)
 
-    def test_base_update_revalidates_all_open_heads(self):
+    def test_base_update_never_publishes_success(self):
         pr = self.pr()
         second = dict(pr, number=11)
-        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, pr, {'commit': {'sha': BASE}}, second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'verify', side_effect=[1, 0]) as verify:
+        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, pr, {'commit': {'sha': BASE}}, second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', side_effect=[False, True]), patch.object(gate, 'publish') as publish:
             self.assertEqual(gate.verify_base_update(self.repo, BASE), 0)
-            self.assertEqual([x.args[1] for x in verify.call_args_list], [10, 11])
-            self.assertTrue(all(x.kwargs == {'attempts': 1} for x in verify.call_args_list))
+            self.assertEqual([x.args[2] for x in publish.call_args_list], ['failure'])
 
     def test_stale_pr_base_api_still_invalidates_prior_success(self):
         stale = self.pr()
@@ -216,9 +217,9 @@ class CIProofTests(unittest.TestCase):
     def test_base_update_continues_after_one_api_error(self):
         first = self.pr()
         second = dict(first, number=11)
-        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, RuntimeError('API'), second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[first, second]]), patch.object(gate, 'verify', return_value=0) as verify, patch.object(gate, 'emit_candidate'):
+        with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, RuntimeError('API'), second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[first, second]]), patch.object(gate, 'ci_passed', return_value=False), patch.object(gate, 'publish') as publish:
             self.assertEqual(gate.verify_base_update(self.repo, BASE), 1)
-            verify.assert_called_once_with(self.repo, 11, SHA, BASE, attempts=1)
+            publish.assert_called_once_with(self.repo, SHA, 'failure', 'Main advanced; exact-base CI required')
 
     def test_stale_base_push_ignores_outdated_event(self):
         with patch.object(gate, 'api_json', return_value={'commit': {'sha': SHA}}), patch.object(gate, 'api_pages') as pages:
@@ -234,6 +235,75 @@ class CIProofTests(unittest.TestCase):
         with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'wait', return_value=0), patch.object(gate, 'ci_passed', side_effect=[True, False]), patch.object(gate, 'publish') as publish:
             self.assertEqual(gate.verify(self.repo, self.number, SHA, BASE), 1)
             self.assertEqual([x.args[2] for x in publish.call_args_list], ['pending', 'failure'])
+
+
+class ContinuationTests(unittest.TestCase):
+    repo = 'owner/repo'
+
+    def native_status(self, **overrides):
+        value = {'id': 42, 'context': gate.CONTEXT, 'state': 'success',
+                 'creator': {'id': 41898282, 'type': 'Bot'},
+                 'target_url': 'https://github.com/owner/repo/actions/runs/99'}
+        value.update(overrides)
+        return value
+
+    def trusted_run(self, **overrides):
+        value = {'id': 99, 'path': gate.GATE_PATH, 'name': gate.GATE_NAME,
+                 'event': 'issue_comment', 'head_sha': BASE, 'head_branch': 'main',
+                 'repository': {'full_name': self.repo}, 'head_repository': {'full_name': self.repo},
+                 'status': 'completed', 'conclusion': 'success'}
+        value.update(overrides)
+        return value
+
+    def test_comment_completion_does_not_cancel_ci_continuation(self):
+        workflow = (Path(__file__).resolve().parents[1] / gate.GATE_PATH).read_text()
+        self.assertIn('group: trusted-codex-review-${{ github.event_name }}-', workflow)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", workflow)
+        self.assertIn("github.event_name == 'workflow_run'", workflow)
+
+    def test_comment_and_requested_run_do_not_emit_merge_candidate(self):
+        pr = {'state': 'open', 'number': 10, 'head': {'sha': SHA}, 'base': {'sha': BASE, 'ref': 'main'}}
+        with patch.object(gate, 'api_json', return_value=pr), patch.object(gate, 'verify', return_value=0), patch.object(gate, 'emit_candidate') as emit:
+            self.assertEqual(gate.verify_summary_change(self.repo, 10, BASE), 0)
+            emit.assert_not_called()
+        with patch.object(gate, 'api_json', return_value={'status': 'in_progress'}), patch.object(gate, 'resolve_run_pr', return_value=pr), patch.object(gate, 'verify', return_value=0), patch.object(gate, 'emit_candidate') as emit:
+            self.assertEqual(gate.verify_ci_completion(self.repo, 1, BASE), 0)
+            emit.assert_not_called()
+
+    def test_ci_run_changed_after_status_recheck_cannot_arm(self):
+        pr = {'draft': False, 'auto_merge': None, 'head': {'repo': {'full_name': self.repo}}}
+        run = {'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', side_effect=[True, False]), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
+            self.assertFalse(gate.premerge(self.repo, 10, SHA, BASE, 1, 1, 99))
+
+    def test_latest_trusted_comment_status_can_continue_original_ci(self):
+        with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=self.trusted_run()):
+            self.assertTrue(gate.latest_trusted_success(self.repo, SHA, BASE, own_run='77'))
+
+    def test_latest_failure_pending_spoof_or_unrelated_workflow_cannot_pass(self):
+        for later in (self.native_status(id=43, state='failure'), self.native_status(id=43, state='pending'), self.native_status(id=43, creator={'id': 1}), self.native_status(id=43, target_url='https://example.com/99')):
+            with patch.object(gate, 'api_pages', return_value=[[self.native_status(), later]]):
+                self.assertFalse(gate.latest_trusted_success(self.repo, SHA, BASE))
+        for run in (self.trusted_run(event='push'), self.trusted_run(path='.github/workflows/unrelated.yml'), self.trusted_run(head_sha=SHA), self.trusted_run(conclusion='failure')):
+            with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=run):
+                self.assertFalse(gate.latest_trusted_success(self.repo, SHA, BASE))
+
+    def test_own_live_gate_is_valid_but_other_running_gate_is_not(self):
+        with patch.object(gate, 'api_pages', return_value=[[self.native_status()]]), patch.object(gate, 'api_json', return_value=self.trusted_run(status='in_progress', conclusion=None, event='workflow_run')):
+            self.assertTrue(gate.latest_trusted_success(self.repo, SHA, BASE, own_run=99))
+            self.assertFalse(gate.latest_trusted_success(self.repo, SHA, BASE, own_run=77))
+
+    def test_later_review_change_blocks_premerge(self):
+        pr = {'draft': False, 'auto_merge': None, 'head': {'repo': {'full_name': self.repo}}}
+        run = {'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', side_effect=[True, False]), patch.object(gate, 'no_open_review_threads', return_value=True), patch.object(gate, 'latest_trusted_success', return_value=True):
+            self.assertFalse(gate.premerge(self.repo, 10, SHA, BASE, 1, 1, 99))
+
+    def test_unresolved_inline_thread_blocks_premerge(self):
+        pr = {'draft': False, 'auto_merge': None, 'head': {'repo': {'full_name': self.repo}}}
+        run = {'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
+        with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'api_json', side_effect=[pr, run]), patch.object(gate, 'association', return_value=True), patch.object(gate, 'ci_passed', return_value=True), patch.object(gate, 'review_clean', return_value=True), patch.object(gate, 'no_open_review_threads', return_value=False):
+            self.assertFalse(gate.premerge(self.repo, 10, SHA, BASE, 1, 1, 99))
 
 
 if __name__ == '__main__':
